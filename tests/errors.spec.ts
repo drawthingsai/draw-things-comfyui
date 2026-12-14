@@ -13,9 +13,9 @@ test("not connected error message when executing", async ({ page, comfy }) => {
 
     if (!sampler) throw new Error("Couldn't find sampler node");
 
-    // toggle tls to disconnect
+    // switch to an offline server
     await sampler.selectWidgetOption("settings", "Basic");
-    await sampler.clickWidget("use_tls");
+    await sampler.selectWidgetOption("profile_id", "Offline server");
     await page.waitForTimeout(1000);
     await expect(await sampler.getWidgetValue("model")).toBe("Not connected");
 });

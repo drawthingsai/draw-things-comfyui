@@ -300,9 +300,9 @@ function updateProto(base, update) {
         const r = original.apply(this, args);
         try {
           added.apply(this, args);
-        } finally {
-          return r;
+        } catch {
         }
+        return r;
       };
     } else if (isPropertyDescriptor(val)) {
       Object.defineProperty(proto, key, val);
@@ -348,6 +348,128 @@ function plainWidgetValues(node) {
   }
   return keyed;
 }
+
+// web/src/profiles.ts
+function profileId(value) {
+  return typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value) ? value : "";
+}
+var messages = {
+  invalid_configuration: "Invalid configuration. Check the server settings.",
+  invalid_user: "Unable to identify your ComfyUI user.",
+  profile_unavailable: "Profile unavailable",
+  forbidden: "Only the owner can edit this server.",
+  authentication_failed: "This server requires a shared secret. Shared secret authentication is not currently supported.",
+  connection_failed: "Connection failed. Check the address, port and TLS.",
+  storage_error: "ComfyUI could not read or save server profiles."
+};
+var ProfileError = class extends Error {
+  constructor(code) {
+    super(messages[code] ?? "Server request failed. Please retry.");
+    this.code = code;
+  }
+};
+async function profileRequest(path, method = "GET", body) {
+  try {
+    const response = await getApi().fetchApi(`/dt_grpc/${path}`, {
+      method,
+      cache: "no-store",
+      ...body && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
+    });
+    const data = await response.json();
+    if (!response.ok) throw new ProfileError(data?.error?.code ?? "request_failed");
+    return data;
+  } catch (error) {
+    if (error instanceof ProfileError) throw error;
+    throw new ProfileError("request_failed");
+  }
+}
+var ProfileService = class {
+  constructor() {
+    this.byId = /* @__PURE__ */ new Map();
+    this.listeners = /* @__PURE__ */ new Set();
+    this.epoch = 0;
+    this.state = "loading";
+    this.defaultId = null;
+  }
+  get all() {
+    return [...this.byId.values()];
+  }
+  get(id) {
+    return this.byId.get(id);
+  }
+  groups() {
+    return ["My servers", "Global servers"].map((label, index) => ({
+      label,
+      entries: this.all.filter((p) => p.global === Boolean(index)).sort((a, b) => a.name.localeCompare(b.name))
+    })).filter((g) => g.entries.length);
+  }
+  label(profile) {
+    const duplicates = this.all.filter((p) => p.name === profile.name);
+    if (duplicates.length === 1) return profile.name;
+    const same = duplicates.filter((p) => p.server === profile.server && p.port === profile.port);
+    return `${profile.name} \xB7 ${profile.server}:${profile.port}${same.length > 1 ? ` \xB7 ${same.indexOf(profile) + 1}` : ""}`;
+  }
+  subscribe(listener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+  publish(list, failed = false) {
+    const next = new Map(list.profiles.map((p) => [p.id, p]));
+    const changed = new Set(
+      [...this.byId.keys(), ...next.keys()].filter((id) => {
+        const a = this.get(id), b = next.get(id);
+        return !a || !b || a.revision !== b.revision || a.server !== b.server || a.port !== b.port || a.use_tls !== b.use_tls;
+      })
+    );
+    this.byId = next;
+    this.defaultId = list.default_profile;
+    this.state = failed ? "failed" : "ready";
+    for (const listener of this.listeners) listener(changed);
+  }
+  refresh() {
+    if (this.pending) return this.pending;
+    if (this.state === "failed") this.state = "loading";
+    const token = ++this.epoch;
+    this.pending = profileRequest("profiles").then((data) => {
+      if (token === this.epoch) this.publish(data);
+    }).catch(() => {
+      if (token === this.epoch) this.publish({ profiles: [], default_profile: null }, true);
+    }).finally(() => {
+      if (token === this.epoch) this.pending = void 0;
+    });
+    return this.pending;
+  }
+  ready() {
+    return this.state === "loading" ? this.refresh() : Promise.resolve();
+  }
+  commit(profiles2, defaultId = this.defaultId) {
+    this.epoch++;
+    this.pending = void 0;
+    this.publish({ profiles: profiles2, default_profile: defaultId });
+  }
+  async save(values, id) {
+    const saved = await profileRequest(id ? `profiles/${id}` : "profiles", id ? "PATCH" : "POST", values);
+    this.commit([...this.all.filter((p) => p.id !== saved.id), saved]);
+    return saved;
+  }
+  async remove(id) {
+    await profileRequest(`profiles/${id}`, "DELETE");
+    this.commit(
+      this.all.filter((p) => p.id !== id),
+      this.defaultId === id ? null : this.defaultId
+    );
+  }
+  async setDefault(id) {
+    const result = await profileRequest("default_profile", "PUT", {
+      profile_id: id
+    });
+    this.commit(this.all, result.default_profile);
+  }
+  test(input) {
+    return profileRequest("test_connection", "POST", input);
+  }
+};
+var profiles = new ProfileService();
 
 // web/src/models.ts
 function getMenuItem(model, disabled = false) {
@@ -453,12 +575,14 @@ function startCheck(sampler) {
   nodeChecks.set(sampler, value);
   return value;
 }
+var connectionStatus = /* @__PURE__ */ new WeakMap();
 async function updateServerConnection(node) {
-  const address = node.getServer?.();
-  const key = JSON.stringify(address);
+  const id = node.getProfileId?.() ?? "";
+  const key = catalogKey(id);
+  connectionStatus.delete(node);
   const request = startCheck(node);
   const graph = node.graph;
-  const current = () => getLastCheck(node) === request && JSON.stringify(node.getServer?.()) === key && node.graph === graph && (!graph || graph.getNodeById(node.id) === node);
+  const current = () => getLastCheck(node) === request && catalogKey(node.getProfileId?.() ?? "") === key && node.graph === graph && (!graph || graph.getNodeById(node.id) === node);
   const update = (connected) => {
     if (!current() || !node.isDtServerNode) return;
     const widgets = (node.widgets ?? []).filter((w) => w.options?.modelType === "models");
@@ -474,12 +598,21 @@ async function updateServerConnection(node) {
     node.setDirtyCanvas?.(true, true);
   };
   try {
-    if (!address) throw new ConnectionError();
-    const models = await getModels(address.server, address.port, address.useTls);
+    if (!profiles.get(id)) throw new ConnectionError();
+    const models = await getModels(id);
     update(true);
     return models;
-  } catch {
+  } catch (error) {
+    if (current() && profiles.get(id)) {
+      const code = error instanceof ProfileError ? error.code : "";
+      connectionStatus.set(
+        node,
+        code === "authentication_failed" ? "Secret required" : code === "profile_unavailable" ? "Unavailable" : "Connection failed"
+      );
+      if (code === "profile_unavailable") void profiles.refresh();
+    }
     update(false);
+    if (error instanceof ProfileError && error.code === "authentication_failed") throw error;
     throw new ConnectionError();
   }
 }
@@ -491,8 +624,8 @@ var ModelService = class {
   }
   getCachedLocalModels(node) {
     return this.context(node).servers.flatMap((server) => {
-      const address = server.getServer?.();
-      const cached = address && modelInfoStore.get(JSON.stringify([address.server, String(address.port), address.useTls]));
+      const id = server.getProfileId?.();
+      const cached = id && profiles.get(id) && modelInfoStore.get(id);
       return cached ? [cached] : [];
     });
   }
@@ -502,14 +635,14 @@ var ModelService = class {
     if (!servers.length) {
       const root = node.graph?.rootGraph ?? getApp().graph;
       const candidates = root ? getNodesRecursive(root).filter((n) => n.isDtServerNode) : [];
-      const unique = new Map(candidates.map((n) => [JSON.stringify(n.getServer?.()), n]));
+      const unique = new Map(candidates.map((n) => [JSON.stringify(n.getProfileId?.()), n]));
       if (unique.size === 1) servers = [...unique.values()];
     }
     return { servers, versions: connected.map((n) => n.getModelVersion?.()).filter((v) => !!v) };
   }
   contextKey(node) {
     const { servers, versions } = this.context(node);
-    return JSON.stringify([settingsKey(), servers.map((n) => n.getServer?.()), versions]);
+    return JSON.stringify([settingsKey(), servers.map((n) => catalogKey(n.getProfileId?.() ?? "")), versions]);
   }
   async getMenuItems(node, type, filterVersions = true) {
     const { servers } = this.context(node);
@@ -518,7 +651,11 @@ var ModelService = class {
     if (!servers.length) throw new ConnectionError();
     const responses = await Promise.allSettled(servers.map(updateServerConnection));
     const available = responses.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
-    if (!available.length) throw new ConnectionError();
+    if (!available.length) {
+      for (const result of responses)
+        if (result.status === "rejected" && result.reason instanceof ProfileError) throw result.reason;
+      throw new ConnectionError();
+    }
     const { versions } = this.context(node);
     let catalogs;
     if (useBridgeCatalog) catalogs = [await getBridgeModels()];
@@ -541,15 +678,14 @@ var ModelService = class {
       setModelValue(node, widget, "(None selected)");
       return;
     }
+    const context = this.contextKey(node);
     const type = widget.options?.modelType;
     const find = (catalogs) => catalogs.flatMap((catalog) => catalog[type] ?? []).find((model2) => model2.file === file);
     let model = find(this.getCachedLocalModels(node));
     if (!model) {
       const local = await Promise.allSettled(
         this.context(node).servers.map(async (server) => {
-          const address = server.getServer?.();
-          if (!address) throw new Error("Missing server address");
-          return getModels(address.server, address.port, address.useTls);
+          return getModels(server.getProfileId?.() ?? "");
         })
       );
       model = find(local.flatMap((result) => result.status === "fulfilled" ? [result.value] : []));
@@ -560,6 +696,7 @@ var ModelService = class {
       } catch {
       }
     }
+    if (context !== this.contextKey(node)) return;
     setModelValue(
       node,
       widget,
@@ -660,7 +797,7 @@ var DtModelTypeHandler = (comfyNode, inputName, inputData) => {
       }
       if (!items.length) items.push({ content: "No models available", disabled: true });
     } catch (error) {
-      if (error instanceof ConnectionError) {
+      if (error instanceof ConnectionError || error instanceof ProfileError) {
         disconnected = true;
         items = [
           { content: "Not connected", disabled: true },
@@ -684,35 +821,34 @@ var DtModelTypeHandler = (comfyNode, inputName, inputData) => {
   };
   return { widget };
 };
-async function getFiles(server, port, useTls) {
-  const body = new FormData();
-  body.append("server", server);
-  body.append("port", String(port));
-  body.append("use_tls", String(useTls));
-  return getApi().fetchApi("/dt_grpc/files_info", { method: "POST", body });
-}
 var modelInfoStore = /* @__PURE__ */ new Map();
 var modelInfoLoads = /* @__PURE__ */ new Map();
-async function getModels(server, port, useTls) {
-  if (!server || !port || useTls === void 0) throw new Error("Check server and click to retry");
-  const key = JSON.stringify([server, String(port), useTls]);
-  let load = modelInfoLoads.get(key);
-  if (!load) {
-    load = (async () => {
-      const response = await getFiles(server, port, useTls);
-      if (!response.ok) throw new Error("Couldn't connect to server. Check server and click to retry");
-      const models = await response.json();
-      testHack(models);
-      modelInfoStore.set(key, models);
-      return models;
-    })();
-    modelInfoLoads.set(key, load);
+function catalogKey(id) {
+  return JSON.stringify([id, profiles.get(id)?.revision]);
+}
+profiles.subscribe((changed) => {
+  for (const id of changed) {
+    modelInfoLoads.delete(id);
+    modelInfoStore.delete(id);
   }
-  try {
-    return await load;
-  } finally {
-    if (modelInfoLoads.get(key) === load) modelInfoLoads.delete(key);
-  }
+});
+function getModels(id) {
+  if (!profiles.get(id)) return Promise.reject(new ConnectionError());
+  const pending = modelInfoLoads.get(id);
+  if (pending) return pending;
+  const load = profileRequest("files_info", "POST", { profile_id: id }).then((models) => {
+    if (modelInfoLoads.get(id) !== load) throw new ConnectionError();
+    testHack(models);
+    modelInfoStore.set(id, models);
+    return models;
+  }).catch((error) => {
+    if (modelInfoLoads.get(id) === load) modelInfoStore.delete(id);
+    throw error;
+  }).finally(() => {
+    if (modelInfoLoads.get(id) === load) modelInfoLoads.delete(id);
+  });
+  modelInfoLoads.set(id, load);
+  return load;
 }
 var bridgeLoad;
 var bridgeCache;
@@ -1587,9 +1723,7 @@ function getLoraSlotWidgets(node, loraIndex) {
 
 // web/src/widgets.ts
 var basicWidgets = [
-  "server",
-  "port",
-  "use_tls",
+  "profile_id",
   // "model",
   "strength",
   "seed",
@@ -2018,6 +2152,439 @@ function createButtons(buttonsDefs) {
   }
   return { container, buttons };
 }
+
+// web/src/profileMigration.ts
+var legacyServers = /* @__PURE__ */ new WeakMap();
+var obsolete = /* @__PURE__ */ new Set(["server", "port", "use_tls", "shared_secret", "sharedSecret", "has_shared_secret"]);
+var connectionSlot = (input) => obsolete.has(input.name) || input.name === "profile_id";
+var maps = ["widgets_values_named", "widgets_values_keyed", "widget_values_named", "widget_values_keyed"];
+var historical = `settings server port use_tls model strength seed control_after_generate seed_mode width height steps num_frames cfg cfg_zero_star cfg_zero_star_init_steps speed_up guidance_embed sampler_name stochastic_sampling_gamma res_dpt_shift shift batch_size fps motion_scale guiding_frame_noise start_frame_guidance causal_inference causal_inference_pad clip_skip sharpness mask_blur mask_blur_outset preserve_original high_res_fix high_res_fix_start_width high_res_fix_start_height high_res_fix_strength tiled_decoding decoding_tile_width decoding_tile_height decoding_tile_overlap tiled_diffusion diffusion_tile_width diffusion_tile_height diffusion_tile_overlap tea_cache tea_cache_start tea_cache_end tea_cache_threshold tea_cache_max_skip_steps separate_clip_l clip_l_text separate_open_clip_g open_clip_g_text`.split(
+  " "
+);
+function clean(record) {
+  if (!record || typeof record !== "object") return;
+  for (const name of obsolete) delete record[name];
+}
+function prepareSampler(node, data) {
+  const values = Array.isArray(data.widgets_values) ? data.widgets_values : [];
+  const keyed = Object.assign(/* @__PURE__ */ Object.create(null), ...maps.map((k) => data[k]));
+  const legacy = ["server", "port", "use_tls"].some((k) => k in keyed) || data.inputs?.some((slot) => obsolete.has(slot.name)) || typeof values[3] === "boolean" || values[1] && !profileId(values[1]) && typeof values[2] !== "object" && values.length >= 5;
+  const widgets = (node.widgets ?? []).filter((w) => w.serialize !== false);
+  legacyServers.delete(node);
+  if (legacy) {
+    const names = [51, 53, 55].includes(values.length) ? historical.filter((name) => {
+      if (values.length < 55 && name.startsWith("cfg_zero_star")) return false;
+      return values.length !== 51 || !["stochastic_sampling_gamma", "causal_inference_pad"].includes(name);
+    }) : widgets.flatMap((w) => w.name === "profile_id" ? ["server", "port", "use_tls"] : [w.name]);
+    const old = Object.fromEntries(names.slice(0, values.length).map((name, i) => [name, values[i]]));
+    const merged = { ...old, ...keyed };
+    legacyServers.set(node, {
+      server: typeof merged.server === "string" ? merged.server : "",
+      port: typeof merged.port === "number" || typeof merged.port === "string" ? Number(merged.port) : 0,
+      use_tls: merged.use_tls !== false && merged.use_tls !== "false"
+    });
+    Object.assign(keyed, merged, { profile_id: "" });
+  } else keyed.profile_id = profileId(keyed.profile_id ?? values[1]);
+  clean(keyed);
+  clean(data.properties);
+  clean(data._lastSelectedModel);
+  clean(data);
+  for (const key of maps) delete data[key];
+  if (data.inputs) data.inputs = data.inputs.filter((input) => !connectionSlot(input));
+  data.widgets_values = widgets.map(
+    (w, i) => w.name in keyed ? keyed[w.name] : legacy ? w.value : values[i] ?? w.value
+  );
+  if (Object.keys(keyed).length > 1) {
+    data.widget_values_keyed = keyed;
+    data.widgets_values_named = { ...keyed };
+  }
+}
+function removeServerLinks(graph) {
+  for (const subgraph of graph.definitions?.subgraphs ?? []) removeServerLinks(subgraph);
+  const removed = /* @__PURE__ */ new Set();
+  const primitives = /* @__PURE__ */ new Set();
+  const origin = (link) => String(Array.isArray(link) ? link[1] : link.origin_id);
+  for (const node of graph.nodes ?? []) {
+    if (node.type !== "DrawThingsSampler" || !node.inputs?.some(connectionSlot)) continue;
+    for (const link of graph.links ?? []) {
+      const array = Array.isArray(link);
+      if (String(array ? link[3] : link.target_id) !== String(node.id)) continue;
+      const index = array ? link[4] : link.target_slot;
+      const input = node.inputs[index];
+      if (!input) continue;
+      if (connectionSlot(input)) {
+        const source = graph.nodes.find((n) => String(n.id) === origin(link));
+        if (source?.type === "PrimitiveNode") {
+          primitives.add(source);
+          const value = source.widgets_values?.[0];
+          if (["server", "port", "use_tls"].includes(input.name) && value != null) {
+            node.widget_values_keyed = { ...node.widget_values_keyed, [input.name]: value };
+          }
+        }
+        removed.add(array ? link[0] : link.id);
+        input.link = null;
+      } else {
+        const slot = index - node.inputs.slice(0, index).filter(connectionSlot).length;
+        if (array) link[4] = slot;
+        else link.target_slot = slot;
+      }
+    }
+  }
+  if (!removed.size) return;
+  graph.links = graph.links.filter((link) => !removed.has(Array.isArray(link) ? link[0] : link.id));
+  for (const source of primitives) {
+    if (graph.links.some((link) => origin(link) === String(source.id))) continue;
+    source.widgets_values = [];
+    for (const key of maps) delete source[key];
+  }
+  for (const n of graph.nodes)
+    for (const output of n.outputs ?? []) {
+      if (output.links) output.links = output.links.filter((id) => !removed.has(id));
+    }
+}
+function scrubSampler(data) {
+  clean(data.properties);
+  clean(data._lastSelectedModel);
+  clean(data);
+  for (const key of maps) clean(data[key]);
+  if (data.widgets_values) data.widgets_values[1] = profileId(data.widgets_values[1]);
+  for (const key of maps) if (data[key]) data[key].profile_id = profileId(data[key].profile_id);
+}
+
+// web/src/profileDialog.ts
+var defaults = { server: "localhost", port: 7859, use_tls: true };
+var errorText = (err) => err instanceof ProfileError ? err.message : "Request failed. Please try again.";
+function manageServers(options = {}) {
+  if (document.querySelector("dialog.dt-servers")) return;
+  const opener = document.activeElement;
+  const dialog = document.createElement("dialog");
+  dialog.className = "dt-servers";
+  dialog.setAttribute("aria-labelledby", "dt-server-heading");
+  dialog.innerHTML = `
+        <header><h2 id="dt-server-heading">Manage servers</h2><button type="button" aria-label="Close">\xD7</button></header>
+        <div class="dt-panes">
+            <nav aria-label="Servers"><button type="button" class="dt-add">+ Add server</button><div class="dt-list"></div></nav>
+            <section><p role="status">Loading servers</p></section>
+        </div>`;
+  const pane = dialog.querySelector("section");
+  const list = dialog.querySelector(".dt-list");
+  const add = dialog.querySelector(".dt-add");
+  let dirty = false;
+  let busy = false;
+  let edit = 0;
+  let selected;
+  const canDiscard = () => !busy && (!dirty || window.confirm("Discard unsaved server changes?"));
+  const clear = () => {
+    dirty = false;
+    edit++;
+  };
+  const close = () => {
+    if (!canDiscard()) return;
+    clear();
+    unsubscribe();
+    dialog.close();
+    dialog.remove();
+    if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body) opener.focus();
+    else document.getElementById("graph-canvas")?.focus();
+  };
+  dialog.querySelector("header button").addEventListener("click", close);
+  dialog.oncancel = (e) => {
+    e.preventDefault();
+    close();
+  };
+  dialog.addEventListener("keydown", (e) => e.stopPropagation());
+  function renderList() {
+    list.replaceChildren();
+    for (const { label, entries } of profiles.groups()) {
+      const heading = document.createElement("h3");
+      heading.textContent = label;
+      list.append(heading);
+      for (const item of entries) {
+        const button = document.createElement("button");
+        button.type = "button";
+        const name = document.createElement("span");
+        name.textContent = profiles.label(item);
+        button.title = name.textContent;
+        button.append(name);
+        if (item.id === profiles.defaultId) {
+          const star = document.createElement("span");
+          star.textContent = "\u2605";
+          star.setAttribute("aria-label", "Default server");
+          button.append(star);
+        }
+        button.setAttribute("aria-current", String(selected?.id === item.id));
+        button.onclick = () => {
+          if (selected?.id !== item.id && canDiscard()) show(item);
+        };
+        list.append(button);
+      }
+    }
+    if (profiles.state === "failed") {
+      const retry = document.createElement("button");
+      retry.textContent = "Couldn\u2019t load servers \xB7 Retry";
+      retry.onclick = () => void (pane.querySelector("form") ? profiles.refresh() : initialize());
+      list.append(retry);
+    }
+  }
+  function empty() {
+    clear();
+    selected = void 0;
+    renderList();
+    pane.innerHTML = '<div class="dt-empty"><h3>No server selected</h3><p>Choose a server or add one to connect to Draw Things.</p><button type="button">Add server</button></div>';
+    pane.querySelector("button").onclick = () => show();
+  }
+  function show(profile, seed, copyName) {
+    clear();
+    selected = profile;
+    renderList();
+    const readOnly = profile && !profile.owned;
+    const legacy = seed && seed === options.legacy;
+    const endpoint = profile ?? seed ?? defaults;
+    pane.innerHTML = `<form autocomplete="off">
+            <h3>${readOnly ? "Global server" : profile ? "Server settings" : "Add server"}</h3>
+            ${readOnly ? "<p>Read only. Only the owner can edit this server. Duplicate it to make a private copy.</p>" : ""}
+            ${legacy ? "<p class='dt-warning'>Review this address from the imported workflow before testing or saving. Saving the workflow without a selection discards these legacy settings.</p>" : ""}
+            <fieldset>
+                <label>Name<input name="name" required maxlength="128" placeholder="Mac Studio" autocomplete="off"></label>
+                <div class="dt-host">
+                    <label>Address<input name="server" required maxlength="255" placeholder="localhost" autocomplete="off" spellcheck="false"></label>
+                    <label>Port<input name="port" type="number" min="1" max="65535" required></label>
+                </div>
+                <label class="dt-check"><input name="tls" type="checkbox">Use TLS</label>
+                <label>Visibility<select name="visibility"><option>Private</option><option>Global</option></select></label>
+            </fieldset>
+            <p class="dt-warning" hidden>Everyone using this ComfyUI installation can connect to this server.</p>
+            <label class="dt-check"><input name="preferred" type="checkbox">Default server for my new samplers</label>
+            <div class="dt-test"><button type="button" data-action="test">Test connection</button><span role="status"></span></div>
+            <footer>
+                <button type="button" data-action="delete" ${profile && !readOnly ? "" : "hidden"}>Delete</button>
+                <button type="button" data-action="copy" ${readOnly ? "" : "hidden"}>Duplicate</button>
+                <button type="button" data-action="cancel">Cancel</button>
+                <button class="dt-primary" type="submit">${readOnly ? "Save default" : "Save"}</button>
+            </footer>
+        </form>`;
+    const form = pane.querySelector("form");
+    const field = (name) => form.elements.namedItem(name);
+    const button = (action) => form.querySelector(`[data-action="${action}"]`);
+    const status = form.querySelector('[role="status"]');
+    const warning = form.querySelector("p.dt-warning[hidden]");
+    field("name").value = profile?.name ?? copyName ?? "";
+    field("server").value = endpoint.server;
+    field("port").value = String(endpoint.port);
+    field("tls").checked = endpoint.use_tls;
+    field("visibility").value = profile?.global ? "Global" : "Private";
+    field("preferred").checked = !!profile && profile.id === profiles.defaultId;
+    form.querySelector("fieldset").disabled = !!readOnly;
+    if (readOnly) {
+      form.querySelector("fieldset").hidden = true;
+      const details = document.createElement("dl");
+      for (const [key, value] of Object.entries({
+        Name: profile.name,
+        Address: profile.server,
+        Port: String(profile.port),
+        "Use TLS": profile.use_tls ? "Yes" : "No"
+      })) {
+        const term = document.createElement("dt");
+        term.textContent = key;
+        const description = document.createElement("dd");
+        description.textContent = value;
+        details.append(term, description);
+      }
+      form.querySelector("fieldset").before(details);
+    }
+    const config = () => ({
+      server: field("server").value.trim(),
+      port: Number(field("port").value),
+      use_tls: field("tls").checked
+    });
+    function validate() {
+      const dest = config();
+      field("name").setCustomValidity(field("name").value.trim() ? "" : "Enter a name.");
+      field("server").setCustomValidity(
+        !dest.server || /[\s/?#@\\]/.test(dest.server) || dest.server.includes(":") && !dest.server.match(/:.*:/) ? "Enter a hostname or IP address without a scheme or port." : ""
+      );
+      warning.hidden = !!readOnly || field("visibility").value !== "Global";
+    }
+    function feedback(message, failed = false) {
+      status.textContent = message;
+      status.classList.toggle("dt-error", failed);
+    }
+    validate();
+    form.oninput = () => {
+      dirty = true;
+      edit++;
+      feedback("");
+      button("test").disabled = false;
+      validate();
+    };
+    button("test").onclick = async () => {
+      validate();
+      if (!readOnly && !["server", "port"].every((key) => field(key).reportValidity())) return;
+      const snapshot = ++edit;
+      button("test").disabled = true;
+      feedback("Testing");
+      try {
+        await profiles.test(profile ? { profile_id: profile.id, ...!readOnly && config() } : config());
+        if (snapshot === edit) feedback("Connection successful");
+      } catch (error) {
+        if (snapshot === edit) feedback(errorText(error), true);
+      } finally {
+        if (snapshot === edit) button("test").disabled = false;
+      }
+    };
+    button("copy").onclick = () => {
+      if (canDiscard()) show(void 0, config(), `${profile?.name} copy`);
+    };
+    button("cancel").onclick = close;
+    async function submit(deleting = false) {
+      if (busy) return;
+      busy = true;
+      edit++;
+      form.inert = true;
+      feedback(deleting ? "Deleting" : "Saving");
+      const preferred = field("preferred").checked;
+      let result = profile;
+      try {
+        if (deleting && profile) {
+          await profiles.remove(profile.id);
+          busy = false;
+          empty();
+          return;
+        }
+        if (!readOnly) {
+          result = await profiles.save(
+            {
+              ...config(),
+              name: field("name").value.trim(),
+              global: field("visibility").value === "Global"
+            },
+            profile?.id
+          );
+          if (!profile) options.select?.(result.id);
+        }
+        if (result && result.id === profiles.defaultId !== preferred)
+          await profiles.setDefault(preferred ? result.id : null);
+        busy = false;
+        dirty = false;
+        close();
+      } catch (error) {
+        if (result && result !== profile) {
+          show(result);
+          pane.querySelector('[role="status"]').textContent = "Server saved. Could not update the default. Please retry.";
+        } else feedback(errorText(error), true);
+      } finally {
+        busy = false;
+        form.inert = false;
+        button("test").disabled = false;
+      }
+    }
+    button("delete").onclick = () => {
+      if (window.confirm("Delete this server? Workflows using it will need another server selected."))
+        void submit(true);
+    };
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      void submit();
+    };
+    pane.scrollTop = 0;
+    if (!readOnly) field("name").focus({ preventScroll: true });
+    else button("test").focus({ preventScroll: true });
+  }
+  add.onclick = () => {
+    if (canDiscard()) show();
+  };
+  const unsubscribe = profiles.subscribe(() => {
+    renderList();
+    if (busy || dirty || !selected) return;
+    const current = profiles.get(selected.id);
+    if (!current) empty();
+    else if (JSON.stringify(current) !== JSON.stringify(selected)) show(current);
+    else pane.querySelector('[name="preferred"]').checked = current.id === profiles.defaultId;
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  void initialize();
+  async function initialize() {
+    const start = edit;
+    await profiles.refresh();
+    if (!dialog.open || start !== edit) return;
+    const first = profiles.all[0];
+    if (options.legacy) show(void 0, options.legacy);
+    else if (options.select && profiles.state === "ready" && !first) show();
+    else if (!options.select && first) show(first);
+    else empty();
+  }
+}
+
+// web/src/profileWidget.ts
+function serverLabel(node, value) {
+  if (profiles.state === "failed") return "Load failed";
+  const id = profileId(value);
+  if (!id) return "None";
+  const profile = profiles.get(id);
+  if (!profile) return profiles.state === "loading" ? "None" : "Unavailable";
+  return connectionStatus.get(node) ?? profile.name;
+}
+var profileWidget = (comfyNode, name) => {
+  const node = comfyNode;
+  const label = (value) => serverLabel(node, value);
+  const widget = node.addWidget(
+    "combo",
+    name,
+    "",
+    () => {
+      if (profileId(widget.value)) legacyServers.delete(node);
+      else if (widget.value !== "") widget.value = "";
+    },
+    { socketless: true, values: [], getOptionLabel: label }
+  );
+  widget.label = "server";
+  Object.assign(widget, { serializeValue: () => profileId(widget.value) });
+  Object.defineProperty(widget, "_displayValue", { configurable: true, get: () => label(widget.value) });
+  widget.canIncrement = widget.canDecrement = () => false;
+  widget.incrementValue = widget.decrementValue = () => {
+  };
+  widget.onClick = ({ e, canvas }) => {
+    const select = (id) => {
+      legacyServers.delete(node);
+      widget.setValue(id, { node, canvas, e });
+      node.setDirtyCanvas(true, true);
+    };
+    const open = () => {
+      const entries = [];
+      for (const group of profiles.groups()) {
+        for (const profile of group.entries) {
+          entries.push({
+            // LiteGraph treats content as potential HTML and title as plain text.
+            title: (profile.id === widget.value ? "\u2713 " : "") + profiles.label(profile),
+            callback: () => select(profile.id)
+          });
+        }
+      }
+      if (entries.length) entries.push(null);
+      entries.push({
+        content: "Manage servers",
+        callback: () => manageServers({ legacy: legacyServers.get(node), select })
+      });
+      const LiteGraph = getLiteGraph();
+      return new LiteGraph.ContextMenu(entries, {
+        event: e,
+        scale: Math.max(1, canvas.ds.scale),
+        className: "dark dt-server-menu"
+      });
+    };
+    const before = profiles.all;
+    const state = profiles.state;
+    const menu = open();
+    void profiles.refresh().then(() => {
+      if (!menu.root?.isConnected || state === profiles.state && JSON.stringify(before) === JSON.stringify(profiles.all))
+        return;
+      menu.close();
+      open();
+    });
+  };
+  return { widget };
+};
 var dataPath = "./draw-things-comfyui/data.json";
 async function checkVersion() {
   const announced = await getAnnounced();
@@ -2133,11 +2700,13 @@ var extension3 = {
   name: "core",
   getCustomWidgets() {
     return {
+      DT_PROFILE: profileWidget,
       DT_MODEL: DtModelTypeHandler,
       DT_BUTTONS: DtButtonsTypeHandler
     };
   },
   beforeConfigureGraph(graph) {
+    removeServerLinks(graph);
     for (const node of graph.nodes) {
       if (node.type === "DrawThingsPositive" || node.type === "DrawThingsNegative") {
         node.type = "DrawThingsPrompt";
@@ -2149,6 +2718,14 @@ var extension3 = {
   },
   async beforeRegisterNodeDef(nodeType, _nodeData, _app) {
     if ("comfyClass" in nodeType && nodeType.comfyClass === "DrawThingsSampler") {
+      const input = _nodeData.input?.required?.profile_id;
+      if (input) Object.assign(input[1], { widgetType: "DT_PROFILE", display_name: "server" });
+      const proto = nodeType.prototype;
+      const configure = proto.configure;
+      proto.configure = function(data) {
+        prepareSampler(this, data);
+        return configure.call(this, data);
+      };
       updateProto(nodeType, samplerProto);
     }
   },
@@ -2202,6 +2779,7 @@ var samplerProto = {
     const ser = serialised;
     ser.nodePackVersion = nodePackVersion;
     ser.widget_values_keyed = plainWidgetValues(this);
+    scrubSampler(ser);
   },
   onConfigure(serialised) {
     if ("widget_values_keyed" in serialised && serialised.widget_values_keyed && typeof serialised.widget_values_keyed === "object") {
@@ -2541,26 +3119,61 @@ var dtModelNodeProto = {
     return findServerNodes(this);
   }
 };
+var configured = /* @__PURE__ */ new WeakSet();
+var subscriptions = /* @__PURE__ */ new WeakMap();
+var scheduled = /* @__PURE__ */ new WeakSet();
+var importing = false;
+function loadingGraph(value) {
+  importing = value;
+}
+function check(node) {
+  if (scheduled.has(node)) return;
+  scheduled.add(node);
+  queueMicrotask(async () => {
+    if (profiles.state === "loading") await profiles.ready();
+    scheduled.delete(node);
+    if (node.graph) void updateServerConnection(node).catch(() => {
+    });
+  });
+}
 var dtServerNodeProto = {
   onAdded() {
-    void updateServerConnection(this).catch(() => {
+    const restored = importing || getApp().configuringGraph;
+    subscriptions.get(this)?.();
+    subscriptions.set(
+      this,
+      profiles.subscribe((changed) => {
+        if (changed.has(this.getProfileId())) check(this);
+        this.setDirtyCanvas?.(true, true);
+      })
+    );
+    queueMicrotask(async () => {
+      await profiles.ready();
+      if (!this.graph) return;
+      if (!restored && !configured.has(this) && !this.getProfileId() && profiles.defaultId && profiles.get(profiles.defaultId)) {
+        const widget = this.widgets?.find((w) => w.name === "profile_id");
+        if (widget) widget.value = profiles.defaultId;
+      }
+      configured.add(this);
+      check(this);
     });
+  },
+  onRemoved() {
+    subscriptions.get(this)?.();
+    subscriptions.delete(this);
   },
   onConfigure() {
-    queueMicrotask(() => {
-      if (this.graph) void updateServerConnection(this).catch(() => {
-      });
-    });
+    configured.add(this);
+    if (this.graph) check(this);
   },
   onWidgetChanged(name) {
-    if (["server", "port", "use_tls"].includes(name)) void updateServerConnection(this).catch(() => {
-    });
+    if (name === "profile_id") {
+      configured.add(this);
+      check(this);
+    }
   },
-  getServer() {
-    const server = this.widgets?.find((w) => w.name === "server")?.value;
-    const port = this.widgets?.find((w) => w.name === "port")?.value;
-    const useTls = this.widgets?.find((w) => w.name === "use_tls")?.value;
-    return { server, port, useTls };
+  getProfileId() {
+    return profileId(this.widgets?.find((w) => w.name === "profile_id")?.value);
   },
   getModelVersion() {
     const widget = this.widgets?.find((w) => w.options?.modelType === "models");
@@ -2683,6 +3296,24 @@ var modules = [
 ];
 app.registerExtension({
   name: "Draw Things for ComfyUI",
+  commands: [
+    {
+      id: "DrawThings.ManageServers",
+      label: "Manage servers",
+      menubarLabel: "Manage servers",
+      function: () => manageServers()
+    }
+  ],
+  menuCommands: [{ path: ["Draw Things"], commands: ["DrawThings.ManageServers"] }],
+  beforeLoadGraph() {
+    loadingGraph(true);
+  },
+  afterLoadGraph() {
+    loadingGraph(false);
+  },
+  onGraphLoadError() {
+    loadingGraph(false);
+  },
   getCustomWidgets(...args) {
     return ComfyUI_DrawThings_gRPC_default.getCustomWidgets ? ComfyUI_DrawThings_gRPC_default.getCustomWidgets.apply(ComfyUI_DrawThings_gRPC_default, args) : {};
   },
@@ -2722,6 +3353,12 @@ app.registerExtension({
       }
     }
     injectStyle();
+    void profiles.refresh();
+    window.addEventListener("focus", () => void profiles.refresh());
+    const css = document.createElement("link");
+    css.rel = "stylesheet";
+    css.href = new URL("./drawThings.css", import.meta.url).href;
+    document.head.append(css);
   },
   settings: modules.flatMap((m) => m.settings ?? []),
   aboutPageBadges: [

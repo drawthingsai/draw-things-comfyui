@@ -2,9 +2,11 @@
 import { app } from "../../scripts/app.js";
 import dtCore, { nodePackVersion } from "./ComfyUI-DrawThings-gRPC.js";
 import controlNetNode from "./controlnet.js";
-import dtModelNodes from "./dtModelNodes.js";
+import dtModelNodes, { loadingGraph } from "./dtModelNodes.js";
 import dtPrompt from "./dtPromptNode.js";
 import loraNode from "./lora.js";
+import { manageServers } from "./profileDialog";
+import { profiles } from "./profiles";
 import type { ComfyExtension } from "./types.js";
 import dtWidgets from "./widgets.js";
 
@@ -22,6 +24,24 @@ const modules: ComfyExtension[] = [
 app.registerExtension({
     name: "Draw Things for ComfyUI",
 
+    commands: [
+        {
+            id: "DrawThings.ManageServers",
+            label: "Manage servers",
+            menubarLabel: "Manage servers",
+            function: () => manageServers(),
+        },
+    ],
+    menuCommands: [{ path: ["Draw Things"], commands: ["DrawThings.ManageServers"] }],
+    beforeLoadGraph() {
+        loadingGraph(true);
+    },
+    afterLoadGraph() {
+        loadingGraph(false);
+    },
+    onGraphLoadError() {
+        loadingGraph(false);
+    },
     getCustomWidgets(...args: any[]) {
         return dtCore.getCustomWidgets ? dtCore.getCustomWidgets.apply(dtCore, args as any) : {};
     },
@@ -66,6 +86,12 @@ app.registerExtension({
         }
 
         injectStyle();
+        void profiles.refresh();
+        window.addEventListener("focus", () => void profiles.refresh());
+        const css = document.createElement("link");
+        css.rel = "stylesheet";
+        css.href = new URL("./drawThings.css", import.meta.url).href;
+        document.head.append(css);
     },
 
     settings: modules.flatMap((m) => m.settings ?? []),

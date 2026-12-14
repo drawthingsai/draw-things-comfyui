@@ -1,4 +1,6 @@
 import json
+from collections.abc import Awaitable, Callable
+from functools import wraps
 
 import grpc
 from aiohttp import ClientSession, web
@@ -7,37 +9,88 @@ from google.protobuf.json_format import MessageToJson
 from server import PromptServer  # pyright: ignore[reportMissingModuleSource]
 
 from .. import cancel_request, settings
-from .draw_things import get_files
+from .draw_things import echo, get_files
 from .generated import imageService_pb2, imageService_pb2_grpc
+from .profiles import ProfileError, invalid, profiles
+from .prompt_identity import register, request_identity
 
 routes = PromptServer.instance.routes
+register(PromptServer.instance)
+
+
+def profile_route(handler) -> Callable[[Request], Awaitable[web.Response]]:
+    @wraps(handler)
+    async def wrapped(request):
+        try:
+            user = request_identity(PromptServer.instance, request)
+            body = {}
+            if request.method in {"POST", "PUT", "PATCH"}:
+                if request.content_type != "application/json":
+                    raise invalid("Expected a JSON object.")
+                try:
+                    body = await request.json()
+                except (ValueError, RecursionError, LookupError):
+                    raise invalid("Expected a JSON object.") from None
+                if not isinstance(body, dict):
+                    raise invalid("Expected a JSON object.")
+            result = await handler(user, body, **request.match_info)
+            return web.json_response(result, headers={"Cache-Control": "no-store"})
+        except ProfileError as error:
+            return web.json_response(
+                {"error": {"code": error.code, "message": str(error)}},
+                status=error.status,
+            )
+
+    return wrapped
+
+
+@routes.get("/dt_grpc/profiles")
+@profile_route
+async def list_profiles(user, body):
+    return profiles.list(user)
+
+
+@routes.post("/dt_grpc/profiles")
+@profile_route
+async def create_profile(user, body):
+    return profiles.create(user, body)
+
+
+@routes.patch("/dt_grpc/profiles/{profile_id}")
+@profile_route
+async def update_profile(user, body, profile_id):
+    return profiles.update(user, profile_id, body)
+
+
+@routes.delete("/dt_grpc/profiles/{profile_id}")
+@profile_route
+async def delete_profile(user, body, profile_id):
+    profiles.delete(user, profile_id)
+    return {"ok": True}
+
+
+@routes.put("/dt_grpc/default_profile")
+@profile_route
+async def set_default(user, body):
+    if body.keys() != {"profile_id"}:
+        raise invalid("Expected profile_id or null.")
+    profiles.set_default(user, body["profile_id"])
+    return {"default_profile": body["profile_id"]}
+
+
+@routes.post("/dt_grpc/test_connection")
+@profile_route
+async def test_connection(user, body):
+    await echo(profiles.for_test(user, body))
+    return {"ok": True}
 
 
 @routes.post("/dt_grpc/files_info")
-async def handle_files_info_request(request):
-    """
-    Returns a list of all files on the Draw Things gRPC server.
-    """
-    try:
-        post = await request.post()
-        server = post.get("server")
-        port = post.get("port")
-        use_tls = True if post.get("use_tls") == "true" else False
-
-        if server is None or port is None:
-            return web.json_response(
-                {"error": "Missing server or port parameter"}, status=400
-            )
-        all_files = await get_files(server, port, use_tls)
-        return web.json_response(all_files)
-    except Exception as e:
-        print(e)
-        return web.json_response(
-            {
-                "error": "Could not connect to Draw Things gRPC server. Please check the server address and port."
-            },
-            status=500,
-        )
+@profile_route
+async def handle_files_info_request(user, body):
+    if body.keys() != {"profile_id"}:
+        raise invalid("Select a saved Draw Things server profile.")
+    return await get_files(profiles.resolve(user, body["profile_id"]))
 
 
 @routes.get("/dt_grpc/bridge_models")

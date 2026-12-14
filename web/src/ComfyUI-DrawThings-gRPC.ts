@@ -3,6 +3,8 @@ import { clipboardUnavailableMessage, importConfig } from "./configImport.js";
 import { findPropertyPython } from "./configProperties.js";
 import { DtButtonsTypeHandler } from "./lora.js";
 import { DtModelTypeHandler } from "./models.js";
+import { prepareSampler, removeServerLinks, scrubSampler } from "./profileMigration";
+import { profileWidget } from "./profileWidget";
 import type { ComfyExtension, DTSampler } from "./types.js";
 import { checkVersion } from "./upgrade.js";
 import { getApi, getApp, plainWidgetValues, setCallback, updateProto } from "./util.js";
@@ -14,12 +16,14 @@ const extension: ComfyExtension = {
 
     getCustomWidgets() {
         return {
+            DT_PROFILE: profileWidget,
             DT_MODEL: DtModelTypeHandler,
             DT_BUTTONS: DtButtonsTypeHandler,
         };
     },
 
     beforeConfigureGraph(graph) {
+        removeServerLinks(graph);
         for (const node of graph.nodes) {
             if (node.type === "DrawThingsPositive" || node.type === "DrawThingsNegative") {
                 node.type = "DrawThingsPrompt";
@@ -32,6 +36,14 @@ const extension: ComfyExtension = {
 
     async beforeRegisterNodeDef(nodeType, _nodeData, _app) {
         if ("comfyClass" in nodeType && nodeType.comfyClass === "DrawThingsSampler") {
+            const input = (_nodeData as any).input?.required?.profile_id;
+            if (input) Object.assign(input[1], { widgetType: "DT_PROFILE", display_name: "server" });
+            const proto = nodeType.prototype;
+            const configure = proto.configure;
+            proto.configure = function (data: any) {
+                prepareSampler(this as unknown as LGraphNode, data);
+                return configure.call(this, data);
+            };
             updateProto(nodeType, samplerProto);
         }
     },
@@ -100,6 +112,7 @@ export const samplerProto: Partial<DTSampler> = {
         const ser = serialised as Record<string, unknown>;
         ser.nodePackVersion = nodePackVersion;
         ser.widget_values_keyed = plainWidgetValues(this);
+        scrubSampler(ser);
     },
 
     onConfigure(this: DTSampler & LGraphNode, serialised) {

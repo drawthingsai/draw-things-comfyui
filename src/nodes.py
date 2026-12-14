@@ -4,8 +4,8 @@ import asyncio
 import os
 import sys
 from typing import cast
+from uuid import uuid4
 
-import grpc
 from torch import Tensor
 
 from .. import cancel_request, settings
@@ -22,6 +22,8 @@ from .data_types import (
     SamplerInputs,
 )
 from .draw_things import dt_sampler, get_files
+from .profiles import Connection, ProfileError, profiles
+from .prompt_identity import LEGACY_FIELDS, execution_identity
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "comfy"))
 
@@ -43,33 +45,13 @@ class DrawThingsSampler:
         except ImportError as e:
             raise asyncio.CancelledError("Generation canceled by user.") from e
 
-    @staticmethod
-    def _fingerprint_value(value):
-        if value is None or isinstance(value, (bool, int, float, str)):
-            return value
-        if isinstance(value, dict):
-            return tuple(
-                sorted(
-                    (k, DrawThingsSampler._fingerprint_value(v))
-                    for k, v in value.items()
-                )
-            )
-        if isinstance(value, (list, tuple)):
-            return tuple(DrawThingsSampler._fingerprint_value(v) for v in value)
-        # Handle tensors without embedding full contents in cache key.
-        if hasattr(value, "shape") and hasattr(value, "dtype"):
-            return ("tensor", tuple(value.shape), str(value.dtype))
-        return repr(value)
-
     @classmethod
     def INPUT_TYPES(cls):
         # fmt: off
         return {
             "required": {
                 "settings": (["Basic", "Advanced", "All"], { "default": "Basic" }),
-                "server": ("STRING", { "multiline": False, "default": DrawThingsLists.dtserver, "tooltip": "The IP address of the Draw Things gRPC Server." },),
-                "port": ("STRING", { "multiline": False, "default": DrawThingsLists.dtport, "tooltip": "The port that the Draw Things gRPC Server is listening on." },),
-                "use_tls": ("BOOLEAN", { "default": True }),
+                "profile_id": ("STRING", {"multiline": False, "default": "", "tooltip": "Select a saved Draw Things server profile."}),
                 "model": ("DT_MODEL", { "model_type": "models", "tooltip": "The model used for denoising the input latent." },),
                 "strength": ("FLOAT", { "default": 1.00, "min": 0.00, "max": 1.00, "step": 0.01, "tooltip": "When generating from an image, a high value allows more artistic freedom from the original. 1.0 means no influence from the existing image (a.k.a. text to image)." },),
                 "seed": ("INT", { "default": 0, "min": -1, "max": 4294967295, "control_after_generate": True, "tooltip": "The random seed used for creating the noise." },),
@@ -151,6 +133,7 @@ class DrawThingsSampler:
             },
             "hidden": {
                 "unique_id": "UNIQUE_ID",
+                "dt_prompt": "PROMPT",
                 "scale_factor": ("INT", { "default": 1, "min": 1, "max": 4, "step": 1}),
                 "batch_count": ("INT", { "default": 1, "min": 1, "max": 100, "step": 1}),
             },
@@ -176,21 +159,45 @@ class DrawThingsSampler:
 
     @classmethod
     def IS_CHANGED(cls, **kwargs):
-        # When blank-on-error is enabled, force re-execution so a fallback image
-        # from a previous failed run is never reused from cache.
-        if hasattr(settings, "blank_on_error") and settings.blank_on_error:
-            return float("nan")
-        # Otherwise, cache based on current input fingerprint.
-        return cls._fingerprint_value(kwargs)
+        # ComfyUI fingerprints without a DynamicPrompt. Never reuse authorization,
+        # including for downstream nodes, failed generations or blank fallbacks.
+        # A fresh string also keeps embedded PNG prompt metadata valid JSON.
+        return str(uuid4())
 
-    async def sample(self, **kwargs):
+    @classmethod
+    def VALIDATE_INPUTS(cls, profile_id=None):
+        if profile_id == "":
+            return "Select a Draw Things server profile. Legacy server settings must be migrated."
+        return True
+
+    async def sample(self, profile_id="", dt_prompt=None, **kwargs):
+        user = execution_identity(dt_prompt)
+        if not profile_id:
+            raise ValueError(
+                "Select a Draw Things server profile. Legacy server settings must be migrated."
+            )
+        connection = profiles.resolve(user, profile_id)
+        for key in LEGACY_FIELDS:
+            kwargs.pop(key, None)
         try:
-            return await self._sample_impl(**kwargs)
+            await get_files(connection)
+            # Echo may have yielded long enough for the owner to revoke access
+            # or change the endpoint. Only generate against the checked snapshot.
+            if profiles.resolve(user, profile_id) != connection:
+                raise RuntimeError(
+                    "Server profile changed during discovery. Please retry."
+                )
+            return await self._sample_impl(connection, **kwargs)
+        except asyncio.CancelledError:
+            self._raise_interrupt()
         except Exception as e:
             if (
                 cancel_request.should_cancel
                 or type(e).__name__ == "InterruptProcessingException"
             ):
+                raise
+
+            if isinstance(e, ProfileError) and e.code == "authentication_failed":
                 raise
 
             if hasattr(settings, "blank_on_error") and settings.blank_on_error:
@@ -217,20 +224,7 @@ class DrawThingsSampler:
 
             raise
 
-    async def _sample_impl(self, **kwargs):
-        try:
-            await get_files(kwargs["server"], kwargs["port"], kwargs["use_tls"])
-        except asyncio.CancelledError:
-            self._raise_interrupt()
-        except grpc.aio.AioRpcError as e:
-            raise Exception(
-                f"Failed to communicate with Draw Things server: {e.details()}"
-            ) from e
-        except Exception as e:
-            raise Exception(
-                "Couldn't connect to Draw Things gRPC server. Check your server and settings, and try again."
-            ) from e
-
+    async def _sample_impl(self, connection: Connection, **kwargs):
         model_input = kwargs.get("model")
         if type(model_input) is not dict:
             raise Exception("Please select a model")
@@ -245,26 +239,10 @@ class DrawThingsSampler:
         try:
             # ComfyUI supplies dynamic keyword arguments. The model widget is
             # unpacked above before passing the inputs to the gRPC client.
-            result = await dt_sampler(cast(SamplerInputs, kwargs))
+            result = await dt_sampler(cast(SamplerInputs, kwargs), connection)
             if result is None:
                 raise Exception("Failed to generate image")
             return result
-        except asyncio.CancelledError:
-            self._raise_interrupt()
-        except grpc.aio.AioRpcError as e:
-            details = e.details()
-            if e.code() == grpc.StatusCode.UNAVAILABLE:
-                raise Exception(
-                    "Could not connect to Draw Things gRPC server. Please check the server address and port."
-                ) from e
-            elif e.code() == grpc.StatusCode.INTERNAL:
-                raise Exception(
-                    f"Draw Things gRPC server internal error: {details}"
-                ) from e
-            else:
-                raise Exception(
-                    f"Draw Things gRPC error ({e.code()}): {details}"
-                ) from e
         except Exception:
             if cancel_request.should_cancel:
                 self._raise_interrupt()

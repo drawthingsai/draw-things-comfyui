@@ -270,7 +270,7 @@ test("no widget shows [object Object]", async ({ page, comfy }) => {
     expect(allValues).not.toContain("[object Object]");
 
     // disconnect and assert
-    await sampler?.clickWidget("use_tls");
+    await sampler?.selectWidgetOption("profile_id", "Offline server");
     await page.waitForTimeout(1000);
     await expect(await sampler?.getWidgetValue("model")).toBe("Not connected");
 
@@ -312,9 +312,9 @@ test("version specific settings appear when loaded with disconnected server", as
         true,
     ]);
 
-    // toggle tls to disconnect
+    // switch to an offline server
     await sampler.selectWidgetOption("settings", "Basic");
-    await sampler?.clickWidget("use_tls");
+    await sampler?.selectWidgetOption("profile_id", "Offline server");
     await page.waitForTimeout(1000);
     await expect(await sampler?.getWidgetValue("model")).toBe("Not connected");
 

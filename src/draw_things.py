@@ -30,15 +30,49 @@ from .image_handlers import (
     convert_response_image,
     decode_preview,
 )
+from .profiles import Connection, ProfileError
 from .util import try_parse_int
 
 MAX_PREVIEW_RESOLUTION = try_parse_int(args.preview_size) or 512
 
 
-async def get_files(server, port, use_tls) -> ModelsInfo:
-    async with get_aio_channel(server, port, use_tls) as channel:
-        stub = imageService_pb2_grpc.ImageGenerationServiceStub(channel)
-        response = await stub.Echo(imageService_pb2.EchoRequest(name="ComfyUI"))
+def rpc_error(error: grpc.aio.AioRpcError):
+    status = error.code()
+    if status in (grpc.StatusCode.UNAUTHENTICATED, grpc.StatusCode.PERMISSION_DENIED):
+        return authentication_error()
+    return ProfileError(
+        "connection_failed",
+        f"Draw Things connection failed ({status.name}). Please try again.",
+        502,
+    )
+
+
+def authentication_error():
+    return ProfileError(
+        "authentication_failed",
+        "This server requires a shared secret. Shared secret authentication is not currently supported.",
+        502,
+    )
+
+
+async def echo(connection: Connection):
+    try:
+        async with get_aio_channel(connection) as channel:
+            stub = imageService_pb2_grpc.ImageGenerationServiceStub(channel)
+            response = await stub.Echo(
+                imageService_pb2.EchoRequest(name="ComfyUI"),
+                timeout=15,
+            )
+            if response.sharedSecretMissing:
+                raise authentication_error()
+            return response
+    except grpc.aio.AioRpcError as error:
+        raise rpc_error(error) from None
+
+
+async def get_files(connection: Connection) -> ModelsInfo:
+    response = await echo(connection)
+    try:
         response_json = json.loads(MessageToJson(response))
         override = dict(response_json["override"])
         model_info = {
@@ -65,23 +99,23 @@ async def get_files(server, port, use_tls) -> ModelsInfo:
             textualInversions=model_info["textualInversions"],
         )
 
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise ProfileError(
+            "connection_failed", "Invalid model list from Draw Things.", 502
+        ) from None
 
-def get_aio_channel(server, port, use_tls):
+
+def get_aio_channel(connection: Connection):
     options = [
         ("grpc.max_send_message_length", -1),
         ("grpc.max_receive_message_length", -1),
     ]
-    if use_tls and credentials is not None:
-        return grpc.aio.secure_channel(f"{server}:{port}", credentials, options=options)
-    return grpc.aio.insecure_channel(f"{server}:{port}", options=options)
+    if connection.use_tls:
+        return grpc.aio.secure_channel(connection.target, credentials, options=options)
+    return grpc.aio.insecure_channel(connection.target, options=options)
 
 
-async def dt_sampler(inputs: SamplerInputs):
-    server, port, use_tls = (
-        inputs.get("server"),
-        inputs.get("port"),
-        inputs.get("use_tls"),
-    )
+async def dt_sampler(inputs: SamplerInputs, connection: Connection):
     positive, negative = inputs.get("positive"), inputs.get("negative")
     image, mask = inputs.get("image"), inputs.get("mask")
     version = inputs.get("version")
@@ -190,7 +224,7 @@ async def dt_sampler(inputs: SamplerInputs):
 
     progress = comfy.utils.ProgressBar(config.steps, inputs["unique_id"])
 
-    async with get_aio_channel(server, port, use_tls) as channel:
+    async with get_aio_channel(connection) as channel:
         stub = imageService_pb2_grpc.ImageGenerationServiceStub(channel)
         request = imageService_pb2.ImageGenerationRequest(
             image=img2img,
@@ -273,7 +307,7 @@ async def dt_sampler(inputs: SamplerInputs):
             except grpc.aio.AioRpcError as e:
                 status = e.code()
                 if status == grpc.StatusCode.CANCELLED:
-                    raise asyncio.CancelledError("Generation canceled.") from e
+                    raise asyncio.CancelledError("Generation canceled.") from None
 
                 if status in retryable_statuses:
                     can_retry = (
@@ -287,13 +321,7 @@ async def dt_sampler(inputs: SamplerInputs):
                             f"Draw Things gRPC stream ended with {status.name}; returning partial results."
                         )
                         break
-                    raise Exception(
-                        f"Draw Things gRPC transient error ({status.name}): {e.details()}. Please try again."
-                    ) from e
-
-                raise Exception(
-                    f"Draw Things gRPC error ({status.name}): {e.details()}"
-                ) from e
+                raise rpc_error(e) from None
 
         if len(response_images) == 0:
             raise Exception("The Draw Things gRPC server returned no images")

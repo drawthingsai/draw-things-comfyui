@@ -133,7 +133,6 @@ export class NodeRef {
         } else {
             return widgets[0];
         }
-        return widgets.every((v) => v === true);
     }
 
     async getVisibleWidgets(): Promise<string[]> {
@@ -431,7 +430,11 @@ export class NodeRef {
         await this.page.mouse.down();
         await this.page.locator("#graph-canvas").hover({ position: { x: clickX + 50, y: clickY } });
         await this.page.mouse.up();
-        await this.page.getByRole("menuitem", { name: "Search" }).click();
+        // Newer frontends open the search dialog directly on drop.
+        const search = this.page.getByRole("menuitem", { name: "Search" });
+        const box = this.page.getByRole("combobox", { name: "Add a node..." });
+        await search.or(box).first().waitFor();
+        if (await search.isVisible()) await search.click();
         await this.page.keyboard.type(nodeName);
 
         await this.page.getByRole("option").filter({ hasText: nodeName }).click();

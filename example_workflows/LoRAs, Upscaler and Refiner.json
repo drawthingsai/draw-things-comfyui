@@ -467,9 +467,7 @@
       },
       "widgets_values": [
         "Basic",
-        "localhost",
-        "7859",
-        true,
+        "",
         "(None selected)",
         1,
         -1,
@@ -525,9 +523,7 @@
       "nodePackVersion": "1.7.4",
       "widget_values_keyed": {
         "settings": "Basic",
-        "server": "localhost",
-        "port": "7859",
-        "use_tls": true,
+        "profile_id": "",
         "model": "(None selected)",
         "strength": 1,
         "seed": -1,

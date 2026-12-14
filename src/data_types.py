@@ -83,9 +83,6 @@ HintStack = list[HintStackItem]
 # this should match kwargs in the sampler node method
 class Config(TypedDict, total=False):
     settings: str
-    server: str
-    port: str
-    use_tls: bool
     width: int
     height: int
     seed: int
@@ -203,9 +200,6 @@ class SamplerInputs(Config):
 
 
 class DrawThingsLists:
-    dtserver = "localhost"
-    dtport = "7859"
-
     sampler_list = [
         "DPM++ 2M Karras",
         "Euler A",

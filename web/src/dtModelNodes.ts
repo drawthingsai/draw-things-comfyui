@@ -1,7 +1,8 @@
 import type { IWidget, LGraphNode } from "@comfyorg/litegraph";
 import { findServerNodes, restoreModelSelections, updateServerConnection } from "./models.js";
+import { profileId, profiles } from "./profiles";
 import type { ComfyExtension } from "./types.js";
-import { updateProto } from "./util.js";
+import { getApp, updateProto } from "./util.js";
 
 export const dtModelNodeTypes = [
     "DrawThingsSampler",
@@ -107,29 +108,74 @@ const dtModelNodeProto: any = {
 };
 
 interface DTServerNode extends DTModelNode {
-    getServer: () => { server: any; port: any; useTls: any };
+    getProfileId: () => string;
     getModelVersion: () => string | undefined;
     saveSelectedModels: () => void;
 }
 
+const configured = new WeakSet<DTServerNode>();
+const subscriptions = new WeakMap<DTServerNode, () => void>();
+const scheduled = new WeakSet<DTServerNode>();
+let importing = false;
+export function loadingGraph(value: boolean) {
+    importing = value;
+}
+
+function check(node: DTServerNode) {
+    if (scheduled.has(node)) return;
+    scheduled.add(node);
+    queueMicrotask(async () => {
+        if (profiles.state === "loading") await profiles.ready();
+        scheduled.delete(node);
+        if (node.graph) void updateServerConnection(node).catch(() => {});
+    });
+}
+
 const dtServerNodeProto: any = {
     onAdded(this: DTServerNode) {
-        void updateServerConnection(this).catch(() => {});
-    },
-    onConfigure(this: DTServerNode) {
-        // The core sampler hook may apply keyed server values later in this call.
-        queueMicrotask(() => {
-            if (this.graph) void updateServerConnection(this).catch(() => {});
+        const restored = importing || getApp().configuringGraph;
+        subscriptions.get(this)?.();
+        subscriptions.set(
+            this,
+            profiles.subscribe((changed) => {
+                if (changed.has(this.getProfileId())) check(this);
+                this.setDirtyCanvas?.(true, true);
+            }),
+        );
+        // LiteGraph adds nodes before configuring them. API imports can skip configure entirely.
+        queueMicrotask(async () => {
+            await profiles.ready();
+            if (!this.graph) return;
+            if (
+                !restored &&
+                !configured.has(this) &&
+                !this.getProfileId() &&
+                profiles.defaultId &&
+                profiles.get(profiles.defaultId)
+            ) {
+                const widget = this.widgets?.find((w) => w.name === "profile_id");
+                if (widget) widget.value = profiles.defaultId;
+            }
+            configured.add(this);
+            check(this);
         });
     },
-    onWidgetChanged(this: DTServerNode, name: string) {
-        if (["server", "port", "use_tls"].includes(name)) void updateServerConnection(this).catch(() => {});
+    onRemoved(this: DTServerNode) {
+        subscriptions.get(this)?.();
+        subscriptions.delete(this);
     },
-    getServer(this: DTServerNode) {
-        const server = this.widgets?.find((w) => w.name === "server")?.value;
-        const port = this.widgets?.find((w) => w.name === "port")?.value;
-        const useTls = this.widgets?.find((w) => w.name === "use_tls")?.value;
-        return { server, port, useTls };
+    onConfigure(this: DTServerNode) {
+        configured.add(this);
+        if (this.graph) check(this);
+    },
+    onWidgetChanged(this: DTServerNode, name: string) {
+        if (name === "profile_id") {
+            configured.add(this);
+            check(this);
+        }
+    },
+    getProfileId(this: DTServerNode) {
+        return profileId(this.widgets?.find((w) => w.name === "profile_id")?.value);
     },
 
     getModelVersion(this: DTServerNode) {

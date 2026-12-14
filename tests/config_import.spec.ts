@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { expect } from "@playwright/test";
 import configs from "./data/configs";
 import { test } from "./fixtures";
+import { onlineId } from "./profileFixtures";
 
 export const workflowFolder = "./tests/workflows";
 
@@ -22,9 +23,7 @@ test.describe("Sampler node", () => {
 
         const expected = {
             settings: "All",
-            server: "localhost",
-            port: "7859",
-            use_tls: true,
+            profile_id: process.env.DT_TEST_PROFILE_ID || onlineId,
             model: {
                 value: {
                     file: "flux_1_dev_q5p.ckpt",
@@ -151,9 +150,7 @@ test.describe("Sampler node", () => {
 
         const expected = {
             settings: "All",
-            server: "localhost",
-            port: "7859",
-            use_tls: true,
+            profile_id: process.env.DT_TEST_PROFILE_ID || onlineId,
             model: {
                 value: {
                     file: "flux_1_dev_q5p.ckpt",

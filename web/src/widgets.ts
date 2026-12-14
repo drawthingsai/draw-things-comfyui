@@ -5,9 +5,7 @@ import type { ComfyExtension } from "./types";
 import { findWidgetByName, getApp, updateProto } from "./util.js";
 
 const basicWidgets = [
-    "server",
-    "port",
-    "use_tls",
+    "profile_id",
     // "model",
     "strength",
     "seed",

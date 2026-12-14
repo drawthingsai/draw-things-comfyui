@@ -30,7 +30,7 @@ test.beforeEach(async () => {
 // note: it's entirely possibly that these tests will not work when run on a different system
 // I tried to cover most features/settings with these, so if anything breaks, the generated output should be different
 // (they could also break for a variety of other reasons)
-// requires DT running at localhost:7859 with the following models
+// requires DT_TEST_PROFILE_ID to point to a Draw Things server with the following models
 // Stable Diffusion 1.5
 // Juggernaut Rebord (8-bit)
 // Foooocus Inpaint SDXL v2.6
