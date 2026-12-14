@@ -1,15 +1,26 @@
 #!../../.venv python3
 
 import asyncio
-import json
 import os
 import sys
+from typing import cast
 
 import grpc
-from torchvision.transforms import v2
+from torch import Tensor
 
 from .. import cancel_request, settings
-from .data_types import *
+from .data_types import (
+    ControlNetInfo,
+    ControlStack,
+    ControlStackItem,
+    DrawThingsLists,
+    HintStack,
+    HintStackItem,
+    LoRAInfo,
+    LoraStack,
+    LoraStackItem,
+    SamplerInputs,
+)
 from .draw_things import dt_sampler, get_files
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "comfy"))
@@ -26,11 +37,11 @@ class DrawThingsSampler:
         cancels are treated as cancellation, not node failure.
         """
         try:
-            import comfy.model_management as model_management
+            import comfy.model_management as model_management  # pyright: ignore[reportMissingModuleSource]
 
             raise model_management.InterruptProcessingException()
-        except ImportError:
-            raise asyncio.CancelledError("Generation canceled by user.")
+        except ImportError as e:
+            raise asyncio.CancelledError("Generation canceled by user.") from e
 
     @staticmethod
     def _fingerprint_value(value):
@@ -52,8 +63,8 @@ class DrawThingsSampler:
 
     @classmethod
     def INPUT_TYPES(cls):
+        # fmt: off
         return {
-            # fmt: off
             "required": {
                 "settings": (["Basic", "Advanced", "All"], { "default": "Basic" }),
                 "server": ("STRING", { "multiline": False, "default": DrawThingsLists.dtserver, "tooltip": "The IP address of the Draw Things gRPC Server." },),
@@ -176,7 +187,10 @@ class DrawThingsSampler:
         try:
             return await self._sample_impl(**kwargs)
         except Exception as e:
-            if cancel_request.should_cancel or type(e).__name__ == "InterruptProcessingException":
+            if (
+                cancel_request.should_cancel
+                or type(e).__name__ == "InterruptProcessingException"
+            ):
                 raise
 
             if hasattr(settings, "blank_on_error") and settings.blank_on_error:
@@ -192,7 +206,9 @@ class DrawThingsSampler:
                 draw = ImageDraw.Draw(img)
 
                 error_text = f"Error: {str(e)}"
-                wrapped_text = "\n".join(textwrap.wrap(error_text, width=max(20, width // 7)))
+                wrapped_text = "\n".join(
+                    textwrap.wrap(error_text, width=max(20, width // 7))
+                )
                 draw.text((10, 10), wrapped_text, fill="red")
 
                 image_np = np.array(img).astype(np.float32) / 255.0
@@ -207,11 +223,13 @@ class DrawThingsSampler:
         except asyncio.CancelledError:
             self._raise_interrupt()
         except grpc.aio.AioRpcError as e:
-            raise Exception(f"Failed to communicate with Draw Things server: {e.details()}")
-        except Exception:
+            raise Exception(
+                f"Failed to communicate with Draw Things server: {e.details()}"
+            ) from e
+        except Exception as e:
             raise Exception(
                 "Couldn't connect to Draw Things gRPC server. Check your server and settings, and try again."
-            )
+            ) from e
 
         model_input = kwargs.get("model")
         if type(model_input) is not dict:
@@ -225,7 +243,9 @@ class DrawThingsSampler:
         kwargs["model_info"] = model
 
         try:
-            result = await dt_sampler(kwargs)
+            # ComfyUI supplies dynamic keyword arguments. The model widget is
+            # unpacked above before passing the inputs to the gRPC client.
+            result = await dt_sampler(cast(SamplerInputs, kwargs))
             if result is None:
                 raise Exception("Failed to generate image")
             return result
@@ -236,11 +256,15 @@ class DrawThingsSampler:
             if e.code() == grpc.StatusCode.UNAVAILABLE:
                 raise Exception(
                     "Could not connect to Draw Things gRPC server. Please check the server address and port."
-                )
+                ) from e
             elif e.code() == grpc.StatusCode.INTERNAL:
-                raise Exception(f"Draw Things gRPC server internal error: {details}")
+                raise Exception(
+                    f"Draw Things gRPC server internal error: {details}"
+                ) from e
             else:
-                raise Exception(f"Draw Things gRPC error ({e.code()}): {details}")
+                raise Exception(
+                    f"Draw Things gRPC error ({e.code()}): {details}"
+                ) from e
         except Exception:
             if cancel_request.should_cancel:
                 self._raise_interrupt()

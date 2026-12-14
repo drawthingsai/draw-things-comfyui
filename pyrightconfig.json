@@ -1,0 +1,7 @@
+{
+    "include": ["__init__.py", "src", "tests", "typings"],
+    "exclude": ["src/generated", "**/__pycache__"],
+    "pythonVersion": "3.10",
+    "typeCheckingMode": "standard",
+    "stubPath": "typings"
+}

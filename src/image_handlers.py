@@ -11,8 +11,6 @@ import torchvision
 from PIL import Image
 from torchvision.transforms import v2 as transforms
 
-from .data_types import *
-
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "comfy"))
 
 MAX_RESOLUTION = 16384
@@ -77,6 +75,7 @@ def convert_response_image(response_image: bytes):
 # https://github.com/drawthingsai/draw-things-community
 # Each registered version has an explicit latent format.
 # Rows are R/G/B, followed by their biases; normalized groups use [-1, 1].
+# fmt: off
 _PREVIEW_MINIMAX = (
     np.array([
         [-0.018555, +0.150164, +0.027367, -0.000793, -0.048556, +0.011740, +0.061517, +0.035321,
@@ -250,6 +249,8 @@ _PREVIEW_WURST = (
     1.0,
 )
 
+# fmt: on
+
 # Version matching is deliberately exact: similar names need not share a latent format.
 _PREVIEW_CONVERTERS = {
     "v1": ((4,), _PREVIEW_SD),
@@ -300,22 +301,28 @@ def _preview_affine(latent, converter):
 
 
 def _preview_kandinsky(latent):
-    lab = latent @ np.array([
-        [-0.051509, -0.028686, -0.0068242],
-        [0.039954, -0.0061331, 0.0068562],
-        [0.039893, -0.016837, -0.03415],
-        [-0.087302, 0.016139, 0.00056286],
-    ]) + [0.88591, 0.0018263, 0.0096209]
-    lms = lab @ np.array([
-        [1, 1, 1],
-        [0.3963377774, -0.1055613458, -0.0894841775],
-        [0.2158037573, -0.0638541728, -1.2914855480],
-    ])
-    linear_rgb = (lms * lms * lms) @ np.array([
-        [4.0767416621, -1.2684380046, -0.0041960863],
-        [-3.3077115913, 2.6097574011, -0.7034186147],
-        [0.2309699292, -0.3413193965, 1.7076147010],
-    ])
+    lab = latent @ np.array(
+        [
+            [-0.051509, -0.028686, -0.0068242],
+            [0.039954, -0.0061331, 0.0068562],
+            [0.039893, -0.016837, -0.03415],
+            [-0.087302, 0.016139, 0.00056286],
+        ]
+    ) + [0.88591, 0.0018263, 0.0096209]
+    lms = lab @ np.array(
+        [
+            [1, 1, 1],
+            [0.3963377774, -0.1055613458, -0.0894841775],
+            [0.2158037573, -0.0638541728, -1.2914855480],
+        ]
+    )
+    linear_rgb = (lms * lms * lms) @ np.array(
+        [
+            [4.0767416621, -1.2684380046, -0.0041960863],
+            [-3.3077115913, 2.6097574011, -0.7034186147],
+            [0.2309699292, -0.3413193965, 1.7076147010],
+        ]
+    )
     # Mirror the pinned Swift linearsRGBTosRGB, including its inverse-style
     # transfer curve. Changing this to the usual sRGB encoding changes previews.
     rgb = linear_rgb / 12.92
@@ -353,15 +360,22 @@ def decode_preview(preview, version):
     # Preview decoding is optional and must never abort image generation.
     try:
         header = np.frombuffer(preview, dtype="<u4", count=17)
-        if (header[0] not in (0, 1012247)
-                or header[1] != CCV_TENSOR_CPU_MEMORY
-                or header[2] != CCV_TENSOR_FORMAT_NHWC
-                or header[3] != CCV_16F or np.any(header[9:])):
+        if (
+            header[0] not in (0, 1012247)
+            or header[1] != CCV_TENSOR_CPU_MEMORY
+            or header[2] != CCV_TENSOR_FORMAT_NHWC
+            or header[3] != CCV_16F
+            or np.any(header[9:])
+        ):
             return None
         frames, height, width, channels = map(int, header[5:9])
         allowed_channels, converter = spec
-        if (frames <= 0 or not 0 < height <= MAX_RESOLUTION
-                or not 0 < width <= MAX_RESOLUTION or channels not in allowed_channels):
+        if (
+            frames <= 0
+            or not 0 < height <= MAX_RESOLUTION
+            or not 0 < width <= MAX_RESOLUTION
+            or channels not in allowed_channels
+        ):
             return None
         if converter == "patches" and max(height, width) * 32 > MAX_RESOLUTION:
             return None
@@ -374,11 +388,15 @@ def decode_preview(preview, version):
                 return None
             # Match the transport's Float16 conversion, including overflow.
             with np.errstate(over="ignore", invalid="ignore"):
-                latent = latent.astype(np.float16).reshape(frames, height, width, channels)
+                latent = latent.astype(np.float16).reshape(
+                    frames, height, width, channels
+                )
         else:
             if len(payload) != expected * 2:
                 return None
-            latent = np.frombuffer(payload, dtype="<f2").reshape(frames, height, width, channels)
+            latent = np.frombuffer(payload, dtype="<f2").reshape(
+                frames, height, width, channels
+            )
 
         # Only H3 video packs audio, based on the full temporal dimension.
         if version == "minimax_h3":

@@ -1,9 +1,9 @@
-import torch
 import numpy as np
+import torch
 from fpzip import decompress
 
 
-def convert_response_audio(response_audio, version: str):
+def convert_response_audio(response_audio, version: str | None):
     raw = b"".join(response_audio)[68:]  # skip header
 
     try:
@@ -11,7 +11,7 @@ def convert_response_audio(response_audio, version: str):
             decompressed = decompress(raw)
             if decompressed is not None:
                 raw = decompressed
-    except Exception as e:
+    except Exception:
         pass
 
     data = np.frombuffer(raw, dtype=np.float32)

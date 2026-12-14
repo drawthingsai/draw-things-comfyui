@@ -1,10 +1,10 @@
 """Run: .venv/bin/python -m unittest discover -s tests -p test_config.py"""
 
 import importlib
-from pathlib import Path
 import sys
 import types
 import unittest
+from pathlib import Path
 
 import flatbuffers
 

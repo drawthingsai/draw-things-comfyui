@@ -1,21 +1,28 @@
-import base64
 import asyncio
+import base64
 import json
 
-import comfy.utils
+import comfy.utils  # pyright: ignore[reportMissingModuleSource]
 import flatbuffers
 import grpc
 import grpc.aio
 import numpy as np
 import torch
-from comfy.cli_args import args
+from comfy.cli_args import args  # pyright: ignore[reportMissingModuleSource]
 from google.protobuf.json_format import MessageToJson
 from PIL import Image
 
 from .. import cancel_request, settings
+from .audio_handler import convert_response_audio
 from .config import build_config
 from .credentials import credentials
-from .data_types import DrawThingsLists, HintStack, ModelsInfo, UpscalerInfo
+from .data_types import (
+    DrawThingsLists,
+    HintStack,
+    ModelsInfo,
+    SamplerInputs,
+    UpscalerInfo,
+)
 from .generated import imageService_pb2, imageService_pb2_grpc
 from .image_handlers import (
     convert_image_for_request,
@@ -23,7 +30,6 @@ from .image_handlers import (
     convert_response_image,
     decode_preview,
 )
-from .audio_handler import convert_response_audio
 from .util import try_parse_int
 
 MAX_PREVIEW_RESOLUTION = try_parse_int(args.preview_size) or 512
@@ -62,15 +68,15 @@ async def get_files(server, port, use_tls) -> ModelsInfo:
 
 def get_aio_channel(server, port, use_tls):
     options = [
-        ["grpc.max_send_message_length", -1],
-        ["grpc.max_receive_message_length", -1],
+        ("grpc.max_send_message_length", -1),
+        ("grpc.max_receive_message_length", -1),
     ]
     if use_tls and credentials is not None:
         return grpc.aio.secure_channel(f"{server}:{port}", credentials, options=options)
     return grpc.aio.insecure_channel(f"{server}:{port}", options=options)
 
 
-async def dt_sampler(inputs: dict):
+async def dt_sampler(inputs: SamplerInputs):
     server, port, use_tls = (
         inputs.get("server"),
         inputs.get("port"),
@@ -220,7 +226,8 @@ async def dt_sampler(inputs: dict):
                         raise asyncio.CancelledError("Generation canceled by user.")
 
                     response = await generate_stream.read()
-                    if response == grpc.aio.EOF:
+                    # grpcio re-exports this sentinel from its compiled cygrpc module.
+                    if response == grpc.aio.EOF:  # pyright: ignore[reportAttributeAccessIssue]
                         break
 
                     signpost = response.currentSignpost
@@ -239,7 +246,11 @@ async def dt_sampler(inputs: dict):
                             if preview_image and version and settings.show_preview:
                                 decoded_preview = decode_preview(preview_image, version)
                                 if decoded_preview is not None:
-                                    preview = ("PNG", decoded_preview, MAX_PREVIEW_RESOLUTION)
+                                    preview = (
+                                        "PNG",
+                                        decoded_preview,
+                                        MAX_PREVIEW_RESOLUTION,
+                                    )
                             progress.update_absolute(
                                 current_step, total=estimated_steps, preview=preview
                             )
@@ -265,7 +276,9 @@ async def dt_sampler(inputs: dict):
                     raise asyncio.CancelledError("Generation canceled.") from e
 
                 if status in retryable_statuses:
-                    can_retry = attempt < max_retry_attempts and len(response_images) == 0
+                    can_retry = (
+                        attempt < max_retry_attempts and len(response_images) == 0
+                    )
                     if can_retry:
                         await asyncio.sleep(0.5 * (2**attempt))
                         continue

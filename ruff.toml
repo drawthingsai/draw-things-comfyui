@@ -1,0 +1,12 @@
+target-version = "py310"
+extend-exclude = ["src/generated"]
+force-exclude = true
+
+[lint]
+extend-select = ["I", "B", "ASYNC", "PIE", "PERF"]
+
+[lint.isort]
+known-third-party = ["comfy", "server"]
+
+[format]
+quote-style = "preserve"

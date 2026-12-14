@@ -4,7 +4,7 @@ import grpc
 from aiohttp import ClientSession, web
 from aiohttp.web_request import Request
 from google.protobuf.json_format import MessageToJson
-from server import PromptServer  # type: ignore
+from server import PromptServer  # pyright: ignore[reportMissingModuleSource]
 
 from .. import cancel_request, settings
 from .draw_things import get_files
@@ -118,7 +118,9 @@ async def handle_sync_settings_request(request):
     try:
         post = await request.post()
         settings.show_preview = True if post.get("show_preview") == "true" else False
-        settings.blank_on_error = True if post.get("blank_on_error") == "true" else False
+        settings.blank_on_error = (
+            True if post.get("blank_on_error") == "true" else False
+        )
         return web.json_response()
     except Exception as e:
         print(e)

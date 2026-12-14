@@ -4,9 +4,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .generated.config_generated import ControlT, LoRAT, GenerationConfigurationT
 from .data_types import Config, ControlNetInfo, DrawThingsLists
-
+from .generated.config_generated import ControlT, GenerationConfigurationT, LoRAT
 
 with Path(__file__).with_name("modelVersions.json").open(encoding="utf-8") as file:
     _MODEL_VERSIONS = {
