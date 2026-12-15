@@ -65,14 +65,200 @@ const getProfile = (page: Page) =>
         return [w.value, w._displayValue];
     });
 async function openManager(page: Page) {
-    await page.getByRole("button", { name: "Menu", exact: true }).click();
-    await page.getByText("Draw Things", { exact: true }).hover();
-    await page
-        .getByText(/Manage servers/)
-        .first()
-        .click();
+    await page.evaluate(() => app.extensionManager.command.execute("DrawThings.ManageServers"));
     await expect(page.locator("dialog.dt-servers")).toBeVisible();
 }
+
+async function openSettings(page: Page) {
+    await page.evaluate(() => app.extensionManager.command.execute("Comfy.ShowSettingsDialog"));
+    const settings = page.getByTestId("settings-dialog");
+    await settings.getByText("Draw Things", { exact: true }).click();
+    await expect(settings.getByText("Servers", { exact: true })).toBeVisible();
+    await expect(settings.getByText("Server profiles", { exact: true })).toBeVisible();
+    return settings.getByRole("button", { name: "Manage servers", exact: true });
+}
+
+const toolbarButton = (page: Page) =>
+    page.getByTestId("selection-toolbox").getByRole("button", { name: "Manage servers", exact: true });
+
+test("no main menu, and only one selected sampler offers the command", async ({ page, comfy }) => {
+    await setup(page, []);
+    await comfy.createNewWorkflow();
+    const menu = await page.evaluate(
+        () => app.extensions.find((ext) => ext.name === "Draw Things for ComfyUI").menuCommands,
+    );
+    expect(menu).toBeUndefined();
+    const id = await createNode(page);
+    await (await comfy.getNodeRef(id))!.centerNode();
+    const toolbox = page.getByTestId("selection-toolbox");
+    const logo = toolbox.locator(".dt-grpc-logo");
+    await expect(logo).toBeVisible();
+    await expect(logo).toHaveCSS("mask-image", /dt_grpc\/logo\.svg/);
+    await page.evaluate(async () => {
+        const url = performance
+            .getEntriesByType("resource")
+            .find((entry) => entry.name.includes("/extension.esm.js"))!.name;
+        const { injectStyle } = await import(url);
+        injectStyle();
+        injectStyle();
+    });
+    await expect(page.locator("style#dt-grpc-css-injected")).toHaveCount(1);
+    await expect(page.locator('link[href$="/drawThings.css"]')).toHaveCount(1);
+    await page.evaluate(() => {
+        const sampler = LiteGraph.createNode("DrawThingsSampler");
+        const other = LiteGraph.createNode("KSampler");
+        const group = new LiteGraph.LGraphGroup();
+        for (const item of [sampler, other, group]) {
+            item.pos = [400, 200];
+            app.graph.add(item);
+        }
+    });
+    const first = 0,
+        second = 1,
+        other = 2,
+        group = 3;
+    for (const indices of [[first, second], [first, other], [first, group], [group], [other], []]) {
+        const count = await page.evaluate((indices) => {
+            const items = [...app.graph.nodes, ...app.graph.groups];
+            app.canvas.selectItems(indices.map((i) => items[i]));
+            return app.canvas.selectedItems.size;
+        }, indices);
+        expect(count).toBe(indices.length);
+        if (indices.length) await expect(toolbox).toBeVisible();
+        await expect(logo).toHaveCount(0);
+    }
+});
+
+test("Settings ignores a selected legacy sampler and keeps focus through a nested modal", async ({ page, comfy }) => {
+    const api = await setup(page);
+    await comfy.openWorkflow("old_version", false);
+    await (await comfy.getNodeRef("DrawThingsSampler"))!.centerNode();
+    await expect(toolbarButton(page)).toBeVisible();
+    const writes: string[] = [];
+    page.on("request", (request) => {
+        if (request.method() === "POST" && request.url().includes("/settings"))
+            writes.push(request.url(), request.postData() ?? "");
+    });
+    const button = await openSettings(page);
+    await expect(button).toHaveText("Manage servers");
+    await button.click();
+    const dialog = page.locator("dialog.dt-servers");
+    await expect(dialog).toContainText("No server selected");
+    await dialog.getByRole("button", { name: "+ Add server" }).click();
+    await expect(dialog.getByLabel("Name")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(dialog.getByLabel("Address")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(button).toBeFocused();
+    await button.press("Enter");
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(button).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("settings-dialog")).toBeHidden();
+    expect(writes.join(" ")).not.toContain("drawthings.servers.manage");
+    expect(api.discoveries).toEqual([]);
+    expect(api.tests).toEqual([]);
+    expect(api.writes).toEqual([]);
+});
+
+test("outside clicks dismiss only the server manager and respect unsaved changes", async ({ page, comfy }) => {
+    const api = await setup(page, []);
+    await comfy.createNewWorkflow();
+    const button = await openSettings(page);
+    await button.click();
+    const dialog = page.locator("dialog.dt-servers");
+    const input = dialog.getByLabel("Name");
+    await expect(input).toBeFocused();
+    await dialog.getByRole("heading", { name: "Manage servers" }).hover();
+    await page.mouse.down();
+    await page.mouse.move(5, 5);
+    await page.mouse.up();
+    await expect(dialog).toBeVisible();
+    await page.mouse.click(5, 5);
+    await expect(dialog).toHaveCount(0);
+    await expect(button).toBeFocused();
+
+    await button.click();
+    await input.fill("Unsaved profile");
+    page.once("dialog", (prompt) => prompt.dismiss());
+    await page.mouse.click(5, 5);
+    await expect(input).toHaveValue("Unsaved profile");
+    page.once("dialog", (prompt) => prompt.accept());
+    await page.mouse.click(5, 5);
+    await expect(dialog).toHaveCount(0);
+    await expect(button).toBeFocused();
+    expect(api.writes).toEqual([]);
+    expect(api.tests).toEqual([]);
+});
+
+test("Settings and the standalone command initialize a new server without profiles", async ({ page, comfy }) => {
+    await setup(page, []);
+    await comfy.createNewWorkflow();
+    const button = await openSettings(page);
+    await button.click();
+    const dialog = page.locator("dialog.dt-servers");
+    await expect(dialog.getByLabel("Name")).toBeFocused();
+    await dialog.getByText("Cancel").click();
+    await expect(button).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("settings-dialog")).toBeHidden();
+    await openManager(page);
+    await expect(dialog.getByLabel("Name")).toBeFocused();
+    await page.mouse.click(5, 5);
+    await expect(dialog).toHaveCount(0);
+});
+
+test("toolbar logo and tooltip work before About and use the current sampler", async ({ page, comfy }) => {
+    const api = await setup(page, []);
+    await comfy.openWorkflow("old_version", false);
+    const legacy = (await comfy.getNodeRef("DrawThingsSampler"))!;
+    // Leave room above tall samplers so the Run button cannot cover the toolbar.
+    const selectSampler = (id: number | string) =>
+        page.evaluate((id) => {
+            const node = app.graph.getNodeById(id);
+            app.canvas.ds.scale = Math.min(1, (window.innerHeight - 300) / node.size[1]);
+            app.canvas.centerOnNode(node);
+            app.canvas.selectItems([node]);
+        }, id);
+    await selectSampler(legacy.id);
+    const button = toolbarButton(page);
+    await expect(button.locator(".dt-grpc-logo")).toBeVisible();
+    const before = await page.evaluate(() => app.graph.serialize());
+    await button.hover();
+    await expect(page.getByTestId("tooltip-text")).toHaveText("Manage servers");
+    await button.click();
+    const dialog = page.locator("dialog.dt-servers");
+    await expect(dialog).toContainText("Review this address");
+    await expect(dialog.getByLabel("Address")).toHaveValue("localhost");
+    await dialog.getByText("Cancel").click();
+    expect(api.discoveries).toEqual([]);
+    expect(api.tests).toEqual([]);
+    expect(await page.evaluate(() => app.graph.serialize())).toEqual(before);
+    const sampler = (await comfy.getNodeRef(await createNode(page)))!;
+    await selectSampler(sampler.id);
+    await button.click();
+    await expect(dialog.getByLabel("Name")).toBeFocused();
+    await expect(dialog).not.toContainText("Review this address");
+    await dialog.getByLabel("Name").fill(name);
+    await dialog.getByText("Save", { exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(() => sampler.getWidgetValue("profile_id")).toBe(createdId);
+    expect(await legacy.getWidgetValue("profile_id")).toBe("");
+    await button.click();
+    await expect(dialog).toContainText("No server selected");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    expect(await sampler.getWidgetValue("profile_id")).toBe(createdId);
+    await openSettings(page);
+    await page.getByTestId("settings-dialog").getByText("About", { exact: true }).click();
+    const logo = page.locator(".dt-grpc-logo.dt-grpc-about-badge-logo");
+    await expect(logo).toBeVisible();
+    await expect(logo).toHaveCSS("mask-image", /dt_grpc\/logo\.svg/);
+    await expect(logo).toHaveCSS("width", "20px");
+    await expect(logo).toHaveCSS("height", "20px");
+});
+
 async function createNode(page: Page) {
     return page.evaluate(() => {
         const n = window.LiteGraph.createNode("DrawThingsSampler");
@@ -139,6 +325,7 @@ test("new nodes use the personal default, menu distinguishes duplicates and revo
     await sampler.clickWidget("profile_id");
     const menu = page.locator(".dt-server-menu").last();
     await expect(menu.getByRole("menuitem")).toHaveText([
+        "None",
         `✓ ${name} · ${server}:${port} · 1`,
         `${name} · ${server}:${port} · 2`,
         "Manage servers",
@@ -156,7 +343,50 @@ test("new nodes use the personal default, menu distinguishes duplicates and revo
     expect(api.discoveries).toEqual([]);
 });
 
-test("main menu, read-only global, private duplicate, personal default and deletion", async ({ page, comfy }) => {
+test("None clears the sampler without changing the default or reconnecting on reload", async ({ page, comfy }) => {
+    const api = await setup(page, [privateServer]);
+    await comfy.createNewWorkflow();
+    const sampler = (await comfy.getNodeRef(await createNode(page)))!;
+    await expect.poll(() => api.discoveries).toContain(onlineId);
+    api.discoveries.length = 0;
+    await sampler.selectWidgetOption("profile_id", "None");
+    await expect.poll(() => getProfile(page)).toEqual(["", "None"]);
+    const workflow = await page.evaluate(() => app.graph.serialize());
+    expect(workflow.nodes[0].widgets_values[1]).toBe("");
+    await page.evaluate(async (wf) => await app.loadGraphData(wf), workflow);
+    expect(await getProfile(page)).toEqual(["", "None"]);
+    await (await comfy.getNodeRef("DrawThingsSampler"))!.clickWidget("profile_id");
+    await expect(page.locator(".dt-server-menu").last().getByRole("menuitem")).toHaveText([
+        "✓ None",
+        name,
+        "Manage servers",
+    ]);
+    expect(api.preferred()).toBe(onlineId);
+    expect(api.writes).toEqual([]);
+    expect(api.discoveries).toEqual([]);
+});
+
+test("choosing None before profiles load prevents a late default", async ({ page, comfy }) => {
+    const api = await setup(page, [privateServer]);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    await page.route("**/dt_grpc/profiles", async (route) => {
+        await pending;
+        await route.fallback();
+    });
+    await comfy.createNewWorkflow();
+    const sampler = (await comfy.getNodeRef(await createNode(page)))!;
+    await sampler.selectWidgetOption("profile_id", "None");
+    release();
+    const fresh = (await comfy.getNodeRef(await createNode(page)))!;
+    await expect.poll(() => fresh.getWidgetValue("profile_id")).toBe(onlineId);
+    expect(await sampler.getWidgetValue("profile_id")).toBe("");
+    expect(api.discoveries).not.toContain("");
+});
+
+test("command, read-only global, private duplicate, personal default and deletion", async ({ page, comfy }) => {
     const api = await setup(page);
     await comfy.createNewWorkflow();
     await openManager(page);
@@ -171,6 +401,7 @@ test("main menu, read-only global, private duplicate, personal default and delet
     await dialog.getByRole("checkbox", { name: "Default server" }).check();
     await dialog.getByText("Save default").click();
     await expect.poll(api.preferred).toBe(offlineId);
+    await expect(dialog).toBeHidden();
     await openManager(page);
     await dialog.locator(".dt-list button").filter({ hasText: "· 2" }).click();
     await dialog.getByText("Duplicate", { exact: true }).click();
@@ -253,7 +484,7 @@ test("legacy review takes priority with no profiles", async ({ page, comfy }) =>
     const sampler = (await comfy.getNodeRef("DrawThingsSampler"))!;
     await sampler.clickWidget("profile_id");
     const menu = page.locator(".dt-server-menu").last();
-    await expect(menu.getByRole("menuitem")).toHaveText(["Manage servers"]);
+    await expect(menu.getByRole("menuitem")).toHaveText(["✓ None", "Manage servers"]);
     await menu.getByText("Manage servers").click();
     const dialog = page.locator("dialog.dt-servers");
     await expect(dialog).toContainText("Review this address");
@@ -278,7 +509,7 @@ test("empty selector adds a private server even when offline and validates befor
     await expect.poll(() => getProfile(page)).toEqual(["", "None"]);
     await sampler.clickWidget("profile_id");
     const menu = page.locator(".dt-server-menu").last();
-    await expect(menu.getByRole("menuitem")).toHaveText(["Manage servers"]);
+    await expect(menu.getByRole("menuitem")).toHaveText(["✓ None", "Manage servers"]);
     await menu.getByText("Manage servers").click();
     const dialog = page.locator("dialog.dt-servers");
     await dialog.getByLabel("Name").fill("Offline");

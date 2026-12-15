@@ -4,7 +4,7 @@ import { findPropertyPython } from "./configProperties.js";
 import { DtButtonsTypeHandler } from "./lora.js";
 import { DtModelTypeHandler } from "./models.js";
 import { prepareSampler, removeServerLinks, scrubSampler } from "./profileMigration";
-import { profileWidget } from "./profileWidget";
+import { profileWidget, serverSettingsControl } from "./profileWidget";
 import type { ComfyExtension, DTSampler } from "./types.js";
 import { checkVersion } from "./upgrade.js";
 import { getApi, getApp, plainWidgetValues, setCallback, updateProto } from "./util.js";
@@ -62,6 +62,14 @@ const extension: ComfyExtension = {
     },
 
     settings: [
+        {
+            id: "drawthings.servers.manage",
+            name: "Server profiles",
+            category: ["Draw Things", "Servers", "Manage"],
+            sortOrder: 3,
+            defaultValue: null,
+            type: serverSettingsControl,
+        },
         {
             id: "drawthings.node.show_preview",
             type: "boolean",

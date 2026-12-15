@@ -2288,6 +2288,18 @@ function manageServers(options = {}) {
     else document.getElementById("graph-canvas")?.focus();
   };
   dialog.querySelector("header button").addEventListener("click", close);
+  const onBackdrop = (event) => {
+    if (event.target !== dialog) return false;
+    const { left, right, top, bottom } = dialog.getBoundingClientRect();
+    return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+  };
+  let startedOutside = false;
+  dialog.onpointerdown = (event) => {
+    startedOutside = onBackdrop(event);
+  };
+  dialog.onclick = (event) => {
+    if (startedOutside && onBackdrop(event)) close();
+  };
   dialog.oncancel = (e) => {
     e.preventDefault();
     close();
@@ -2501,17 +2513,15 @@ function manageServers(options = {}) {
     else if (JSON.stringify(current) !== JSON.stringify(selected)) show(current);
     else pane.querySelector('[name="preferred"]').checked = current.id === profiles.defaultId;
   });
-  document.body.append(dialog);
+  (options.host ?? document.body).append(dialog);
   dialog.showModal();
   void initialize();
   async function initialize() {
     const start = edit;
     await profiles.refresh();
     if (!dialog.open || start !== edit) return;
-    const first = profiles.all[0];
     if (options.legacy) show(void 0, options.legacy);
-    else if (options.select && profiles.state === "ready" && !first) show();
-    else if (!options.select && first) show(first);
+    else if (profiles.state === "ready" && !profiles.all.length) show();
     else empty();
   }
 }
@@ -2524,6 +2534,34 @@ function serverLabel(node, value) {
   const profile = profiles.get(id);
   if (!profile) return profiles.state === "loading" ? "None" : "Unavailable";
   return connectionStatus.get(node) ?? profile.name;
+}
+function serverSettingsControl() {
+  const host = document.createElement("div");
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "h-8 border-none rounded-lg focus-visible:ring-1 focus-visible:ring-ring bg-secondary px-3 text-xs font-medium text-foreground hover:bg-accent cursor-pointer";
+  button.textContent = "Manage servers";
+  button.onclick = () => manageServers({ host });
+  host.append(button);
+  return host;
+}
+function profileSelector(node, widget, context) {
+  return (id) => {
+    legacyServers.delete(node);
+    if (!id && widget.value === "" && profiles.state === "loading") {
+      node.onWidgetChanged?.(widget.name, id, widget.value, widget);
+    } else {
+      widget.setValue(id, { node, ...context });
+    }
+    node.setDirtyCanvas(true, true);
+  };
+}
+function manageSamplerServers(node, select) {
+  if (!select) {
+    const widget = findWidgetByName(node, "profile_id");
+    select = profileSelector(node, widget, { canvas: getApp().canvas, e: void 0 });
+  }
+  manageServers({ legacy: legacyServers.get(node), select });
 }
 var profileWidget = (comfyNode, name) => {
   const node = comfyNode;
@@ -2545,26 +2583,21 @@ var profileWidget = (comfyNode, name) => {
   widget.incrementValue = widget.decrementValue = () => {
   };
   widget.onClick = ({ e, canvas }) => {
-    const select = (id) => {
-      legacyServers.delete(node);
-      widget.setValue(id, { node, canvas, e });
-      node.setDirtyCanvas(true, true);
-    };
+    const select = profileSelector(node, widget, { canvas, e });
     const open = () => {
-      const entries = [];
+      const option = (id, name2) => ({
+        // LiteGraph treats content as potential HTML and title as plain text.
+        title: (id === widget.value ? "\u2713 " : "") + name2,
+        callback: () => select(id)
+      });
+      const entries = [option("", "None")];
       for (const group of profiles.groups()) {
-        for (const profile of group.entries) {
-          entries.push({
-            // LiteGraph treats content as potential HTML and title as plain text.
-            title: (profile.id === widget.value ? "\u2713 " : "") + profiles.label(profile),
-            callback: () => select(profile.id)
-          });
-        }
+        for (const profile of group.entries) entries.push(option(profile.id, profiles.label(profile)));
       }
-      if (entries.length) entries.push(null);
+      entries.push(null);
       entries.push({
         content: "Manage servers",
-        callback: () => manageServers({ legacy: legacyServers.get(node), select })
+        callback: () => manageSamplerServers(node, select)
       });
       const LiteGraph = getLiteGraph();
       return new LiteGraph.ContextMenu(entries, {
@@ -2691,8 +2724,25 @@ Note: Currently pose or scribble images are not working correctly, but depth or`
       "\u2022 Added widgets for MiniMax props: shift_for_audio, uses_sol_attention, sol_attention_start and sol_attention_tau\n",
       "\u2022 Updated workflow loading so missing values are replaced with defaults"
     ].join("\n")
-  }
+  },
+  announcement("2.0.0", {
+    changes: [
+      "Removed the address, port, and tls widgets from the sampler node",
+      "Added a server widget to the sampler node to select a server profile",
+      'New UI to create and manage server profiles. You can reach this through the Draw Things section in the ComfyUI settings, by selecting "Manage servers" in the server widget, or from the button in the node toolbar when selecting a sampler node',
+      "Workflows will save a server profile id instead of the server address/port"
+    ]
+  })
 ];
+function announcement(version, opts) {
+  const changeList = opts.changes?.map((c) => `\u2022 ${c}`).join("\n");
+  const message = [opts.message, changeList, opts.post].filter(Boolean).join("\n");
+  return {
+    version,
+    title: opts?.title ?? `Draw Things for ComfyUI ${version}`,
+    detail: message
+  };
+}
 
 // web/src/ComfyUI-DrawThings-gRPC.ts
 var nodePackVersion = "1.15.3";
@@ -2740,6 +2790,14 @@ var extension3 = {
     });
   },
   settings: [
+    {
+      id: "drawthings.servers.manage",
+      name: "Server profiles",
+      category: ["Draw Things", "Servers", "Manage"],
+      sortOrder: 3,
+      defaultValue: null,
+      type: serverSettingsControl
+    },
     {
       id: "drawthings.node.show_preview",
       type: "boolean",
@@ -3294,17 +3352,30 @@ var modules = [
   lora_default,
   controlnet_default
 ];
+var manageServersId = "DrawThings.ManageServers";
+function selectedSampler() {
+  const items = getApp().canvas?.selectedItems;
+  if (items?.size !== 1) return;
+  const node = items.values().next().value;
+  return node.isDtServerNode ? node : void 0;
+}
 app.registerExtension({
   name: "Draw Things for ComfyUI",
   commands: [
     {
-      id: "DrawThings.ManageServers",
+      id: manageServersId,
       label: "Manage servers",
-      menubarLabel: "Manage servers",
-      function: () => manageServers()
+      icon: "dt-grpc-logo",
+      function: () => {
+        const sampler = selectedSampler();
+        if (sampler) manageSamplerServers(sampler);
+        else manageServers();
+      }
     }
   ],
-  menuCommands: [{ path: ["Draw Things"], commands: ["DrawThings.ManageServers"] }],
+  getSelectionToolboxCommands() {
+    return selectedSampler() ? [manageServersId] : [];
+  },
   beforeLoadGraph() {
     loadingGraph(true);
   },
@@ -3355,41 +3426,34 @@ app.registerExtension({
     injectStyle();
     void profiles.refresh();
     window.addEventListener("focus", () => void profiles.refresh());
-    const css = document.createElement("link");
-    css.rel = "stylesheet";
-    css.href = new URL("./drawThings.css", import.meta.url).href;
-    document.head.append(css);
   },
   settings: modules.flatMap((m) => m.settings ?? []),
   aboutPageBadges: [
     {
       label: `Draw Things for ComfyUI v${nodePackVersion}`,
       url: "https://github.com/drawthingsai/draw-things-comfyui",
-      icon: "dt-grpc-about-badge-logo"
+      icon: "dt-grpc-logo dt-grpc-about-badge-logo"
     }
   ]
 });
-var rule = `.dt-grpc-about-badge-logo {
-    width: 20px;
-    height: 20px;
-    background-size: 100% 100%;
-    background-color: currentcolor;
-    -webkit-mask-image: url(/dt_grpc/logo.svg);
-    mask-image: url(/dt_grpc/logo.svg);
-}`;
 var ruleId = "dt-grpc-css-injected";
 function injectStyle() {
-  const existing = document.getElementById(ruleId);
-  if (existing) {
-    return;
-  }
+  if (document.getElementById(ruleId)) return;
   const style = document.createElement("style");
   style.id = ruleId;
-  style.addEventListener("load", (_e) => {
-    const sheet = style.sheet;
-    if (sheet) sheet.insertRule(rule, sheet.cssRules.length);
-  });
-  document.head.appendChild(style);
+  style.textContent = `.dt-grpc-logo {
+        display: inline-block;
+        width: 1rem;
+        height: 1rem;
+        background-color: currentColor;
+        -webkit-mask: url(/dt_grpc/logo.svg) center / contain no-repeat;
+        mask: url(/dt_grpc/logo.svg) center / contain no-repeat;
+    }
+    .dt-grpc-about-badge-logo { width: 20px; height: 20px; }`;
+  const css = document.createElement("link");
+  css.rel = "stylesheet";
+  css.href = new URL("./drawThings.css", import.meta.url).href;
+  document.head.append(style, css);
 }
 
 export { injectStyle };

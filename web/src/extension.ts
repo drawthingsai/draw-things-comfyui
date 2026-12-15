@@ -5,9 +5,12 @@ import controlNetNode from "./controlnet.js";
 import dtModelNodes, { loadingGraph } from "./dtModelNodes.js";
 import dtPrompt from "./dtPromptNode.js";
 import loraNode from "./lora.js";
+import type { DTModelNode } from "./models";
 import { manageServers } from "./profileDialog";
 import { profiles } from "./profiles";
+import { manageSamplerServers } from "./profileWidget";
 import type { ComfyExtension } from "./types.js";
+import { getApp } from "./util";
 import dtWidgets from "./widgets.js";
 
 const modules: ComfyExtension[] = [
@@ -19,6 +22,16 @@ const modules: ComfyExtension[] = [
     controlNetNode,
 ];
 
+const manageServersId = "DrawThings.ManageServers";
+
+function selectedSampler() {
+    // The toolbox calls the hook once per item, and commands receive no selection argument.
+    const items = getApp().canvas?.selectedItems;
+    if (items?.size !== 1) return;
+    const node = items.values().next().value as unknown as DTModelNode;
+    return node.isDtServerNode ? node : undefined;
+}
+
 // different features of the nodepack extension are implemented in different modules
 // here we combine them and register a single extension
 app.registerExtension({
@@ -26,13 +39,19 @@ app.registerExtension({
 
     commands: [
         {
-            id: "DrawThings.ManageServers",
+            id: manageServersId,
             label: "Manage servers",
-            menubarLabel: "Manage servers",
-            function: () => manageServers(),
+            icon: "dt-grpc-logo",
+            function: () => {
+                const sampler = selectedSampler();
+                if (sampler) manageSamplerServers(sampler);
+                else manageServers();
+            },
         },
     ],
-    menuCommands: [{ path: ["Draw Things"], commands: ["DrawThings.ManageServers"] }],
+    getSelectionToolboxCommands() {
+        return selectedSampler() ? [manageServersId] : [];
+    },
     beforeLoadGraph() {
         loadingGraph(true);
     },
@@ -88,10 +107,6 @@ app.registerExtension({
         injectStyle();
         void profiles.refresh();
         window.addEventListener("focus", () => void profiles.refresh());
-        const css = document.createElement("link");
-        css.rel = "stylesheet";
-        css.href = new URL("./drawThings.css", import.meta.url).href;
-        document.head.append(css);
     },
 
     settings: modules.flatMap((m) => m.settings ?? []),
@@ -100,33 +115,28 @@ app.registerExtension({
         {
             label: `Draw Things for ComfyUI v${nodePackVersion}`,
             url: "https://github.com/drawthingsai/draw-things-comfyui",
-            icon: "dt-grpc-about-badge-logo",
+            icon: "dt-grpc-logo dt-grpc-about-badge-logo",
         },
     ],
 });
 
-const rule = `.dt-grpc-about-badge-logo {
-    width: 20px;
-    height: 20px;
-    background-size: 100% 100%;
-    background-color: currentcolor;
-    -webkit-mask-image: url(/dt_grpc/logo.svg);
-    mask-image: url(/dt_grpc/logo.svg);
-}`;
 const ruleId = "dt-grpc-css-injected";
 
-// this is a hack to get a custom logo on the about page
-// idea stolen from rgthree
 export function injectStyle() {
-    const existing = document.getElementById(ruleId);
-    if (existing) {
-        return;
-    }
+    if (document.getElementById(ruleId)) return;
     const style = document.createElement("style");
     style.id = ruleId;
-    style.addEventListener("load", (_e) => {
-        const sheet = style.sheet;
-        if (sheet) sheet.insertRule(rule, sheet.cssRules.length);
-    });
-    document.head.appendChild(style);
+    style.textContent = `.dt-grpc-logo {
+        display: inline-block;
+        width: 1rem;
+        height: 1rem;
+        background-color: currentColor;
+        -webkit-mask: url(/dt_grpc/logo.svg) center / contain no-repeat;
+        mask: url(/dt_grpc/logo.svg) center / contain no-repeat;
+    }
+    .dt-grpc-about-badge-logo { width: 20px; height: 20px; }`;
+    const css = document.createElement("link");
+    css.rel = "stylesheet";
+    css.href = new URL("./drawThings.css", import.meta.url).href;
+    document.head.append(style, css);
 }

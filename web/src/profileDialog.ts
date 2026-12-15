@@ -1,6 +1,6 @@
 import { type Endpoint, type Profile, ProfileError, profiles } from "./profiles";
 
-type Options = { legacy?: Endpoint; select?: (id: string) => void };
+type Options = { host?: HTMLElement; legacy?: Endpoint; select?: (id: string) => void };
 const defaults: Endpoint = { server: "localhost", port: 7859, use_tls: true };
 const errorText = (err: unknown) => (err instanceof ProfileError ? err.message : "Request failed. Please try again.");
 
@@ -39,6 +39,19 @@ export function manageServers(options: Options = {}) {
         else document.getElementById("graph-canvas")?.focus();
     };
     dialog.querySelector("header button")!.addEventListener("click", close);
+    // Backdrop clicks target the dialog itself. Ignore drags that started inside it.
+    const onBackdrop = (event: MouseEvent) => {
+        if (event.target !== dialog) return false;
+        const { left, right, top, bottom } = dialog.getBoundingClientRect();
+        return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+    };
+    let startedOutside = false;
+    dialog.onpointerdown = (event) => {
+        startedOutside = onBackdrop(event);
+    };
+    dialog.onclick = (event) => {
+        if (startedOutside && onBackdrop(event)) close();
+    };
     dialog.oncancel = (e) => {
         e.preventDefault();
         close();
@@ -259,7 +272,8 @@ export function manageServers(options: Options = {}) {
         else if (JSON.stringify(current) !== JSON.stringify(selected)) show(current);
         else pane.querySelector<HTMLInputElement>('[name="preferred"]')!.checked = current.id === profiles.defaultId;
     });
-    document.body.append(dialog);
+    // Keep the native top-layer dialog inside the Settings focus and pointer scope.
+    (options.host ?? document.body).append(dialog);
     dialog.showModal();
     void initialize();
 
@@ -267,10 +281,8 @@ export function manageServers(options: Options = {}) {
         const start = edit;
         await profiles.refresh();
         if (!dialog.open || start !== edit) return;
-        const first = profiles.all[0];
         if (options.legacy) show(undefined, options.legacy);
-        else if (options.select && profiles.state === "ready" && !first) show();
-        else if (!options.select && first) show(first);
+        else if (profiles.state === "ready" && !profiles.all.length) show();
         else empty();
     }
 }

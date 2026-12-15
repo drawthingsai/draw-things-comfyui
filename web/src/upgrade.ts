@@ -116,4 +116,31 @@ const announcements = [
             "• Updated workflow loading so missing values are replaced with defaults",
         ].join("\n"),
     },
+    announcement("2.0.0", {
+        changes: [
+            "Removed the address, port, and tls widgets from the sampler node",
+            "Added a server widget to the sampler node to select a server profile",
+            "New UI to create and manage server profiles. You can reach this through the Draw Things section in the ComfyUI settings, by selecting \"Manage servers\" in the server widget, or from the button in the node toolbar when selecting a sampler node",
+            "Workflows will save a server profile id instead of the server address/port"
+        ]
+    })
+
 ];
+
+type AnnouncementOptions = {
+    title?: string;
+    message?: string;
+    changes?: string[];
+    post?: string;
+};
+
+function announcement(version: string, opts: AnnouncementOptions) {
+    const changeList = opts.changes?.map(c => `• ${c}`).join("\n")
+    const message = [opts.message, changeList, opts.post].filter(Boolean).join("\n")
+
+    return {
+        version,
+        title: opts?.title ?? `Draw Things for ComfyUI ${version}`,
+        detail: message
+    }
+}

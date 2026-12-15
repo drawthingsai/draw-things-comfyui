@@ -48,10 +48,12 @@ gRPCServerCLI-macOS [path to models] --no-response-compression --model-browser
 
 ### Connect a sampler
 
-1. Click **server** on a Draw Things sampler to choose a saved server or **Manage servers**. With no saved servers, the form opens ready to add one. Otherwise, choose a server to edit or click **Add server**. You can also open **Draw Things → Manage servers** from ComfyUI’s main menu.
+1. Click **server** on a Draw Things sampler to choose a saved server or **Manage servers**. You can also select just that sampler and click the Draw Things logo in its toolbar. If there are no saved servers, the new server form opens. Otherwise, choose a server to edit or click **Add server**.
 2. Give the server a name. Enter the hostname or IP address as seen by the ComfyUI backend, the gRPC port (usually 7859), and the TLS setting used by Draw Things.
-3. **Test connection** checks the settings without saving. You can save even when the server is offline. Adding a server from the sampler selects it on that node. Use the **server** dropdown to switch profiles.
+3. **Test connection** checks the settings without saving. You can save even when the server is offline. Adding a server from the sampler selects it on that node. Use the **server** dropdown to switch profiles or choose **None** to clear the selection without deleting the saved server.
 4. Check **Default server** to use this profile on newly created samplers. Each user has a personal default. Changing it leaves existing nodes untouched, including unconfigured ones.
+
+To manage profiles independently of the selected node, open **Settings → Draw Things → Servers → Manage servers**. You can also assign a keyboard shortcut to **Manage servers** in **Settings → Keybinding**. The shortcut uses the selected sampler when it’s the only selected item.
 
 Editing a server updates every workflow that references its ID.
 
