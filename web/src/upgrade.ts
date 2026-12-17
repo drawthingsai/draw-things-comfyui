@@ -121,7 +121,10 @@ const announcements = [
             "Removed the address, port, and tls widgets from the sampler node",
             "Added a server widget to the sampler node to select a server profile",
             "New UI to create and manage server profiles. You can reach this through the Draw Things section in the ComfyUI settings, by selecting \"Manage servers\" in the server widget, or from the button in the node toolbar when selecting a sampler node",
-            "Workflows will save a server profile id instead of the server address/port"
+            "Workflows will save a server profile id instead of the server address/port",
+            "Updated frame limits for MiniMax and fixed num_frames import",
+            "Fixed conflicting range for mask_blur, mask_blur_outset, start_frame_guidance and tea_cache_start",
+
         ]
     })
 

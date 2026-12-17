@@ -5,6 +5,7 @@ import type { LGraphNode } from "@comfyorg/litegraph";
 export interface IDTSampler extends Omit<LGraphNode, "constructor"> {
     constructor: typeof LGraphNode;
     getConfigInputNodes: () => Record<string, LGraphNode[]>;
+    getModelVersion: () => string | undefined;
     coerceWidgetValues: () => void;
     updateDynamicWidgets: () => Promise<void>;
 }

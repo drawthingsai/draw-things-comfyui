@@ -987,7 +987,8 @@ var numFramesMaxMap = {
   svd_i2v: 25,
   ltx2: 249,
   "ltx2.3": 249,
-  ltx2_3: 249
+  ltx2_3: 249,
+  minimax_h3: 362
 };
 var numFramesDefMap = {
   "wan_v2.1_1.3b": 81,
@@ -996,8 +997,13 @@ var numFramesDefMap = {
   svd_i2v: 14,
   ltx2: 121,
   "ltx2.3": 121,
-  ltx2_3: 121
+  ltx2_3: 121,
+  minimax_h3: 124
 };
+function frameValue(map, version, fallback) {
+  const value = map[version ?? "Other"];
+  return typeof value === "number" ? value : fallback;
+}
 var propertyData = [
   ["start_width", "width", "DrawThingsSampler", "width", "int", 512, 128, 8192, 64, "roundTo64"],
   ["start_height", "height", "DrawThingsSampler", "height", "int", 512, 128, 8192, 64, "roundTo64"],
@@ -1051,7 +1057,7 @@ var propertyData = [
   ["clip_skip", "clip_skip", "DrawThingsSampler", "clipSkip", "int", 1, 1, 23, 1],
   ["controls", null, "DrawThingsControlNet", "controls"],
   ["loras", null, "DrawThingsLoRA", "loras"],
-  ["mask_blur", "mask_blur", "DrawThingsSampler", "maskBlur", "float", 2.5, 0, 15, 0.1],
+  ["mask_blur", "mask_blur", "DrawThingsSampler", "maskBlur", "float", 2.5, 0, 50, 0.1],
   ["face_restoration", null, null, "faceRestoration"],
   ["decode_with_attention", null, null],
   ["hires_fix_decode_with_attention", null, null],
@@ -1073,9 +1079,9 @@ var propertyData = [
   ["fps_id", "fps", "DrawThingsSampler", "fps", "int", 12, 1, 30, 1],
   ["motion_bucket_id", "motion_scale", "DrawThingsSampler", "motionScale", "int", 127, 0, 255, 1],
   ["cond_aug", "guiding_frame_noise", "DrawThingsSampler", "guidingFrameNoise", "float", 0.02, 0, 1, 0.01],
-  ["start_frame_cfg", "start_frame_guidance", "DrawThingsSampler", "startFrameGuidance", "float", 1, 0, 15, 0.1],
+  ["start_frame_cfg", "start_frame_guidance", "DrawThingsSampler", "startFrameGuidance", "float", 1, 0, 25, 0.1],
   ["num_frames", "num_frames", "DrawThingsSampler", "numFrames", "int", numFramesDefMap, 1, numFramesMaxMap, 1],
-  ["mask_blur_outset", "mask_blur_outset", "DrawThingsSampler", "maskBlurOutset", "float", 0, -100, 100, 0.1],
+  ["mask_blur_outset", "mask_blur_outset", "DrawThingsSampler", "maskBlurOutset", "int", 0, -1e3, 1e3, 1],
   ["sharpness", "sharpness", "DrawThingsSampler", "sharpness", "float", 0, 0, 30, 0.1],
   ["shift", "shift", "DrawThingsSampler", "shift", "float", 1, 0, 16, 0.01],
   ["stage_2_steps", null, null, "stage2Steps"],
@@ -1208,7 +1214,7 @@ var propertyData = [
     "teaCacheStart",
     "int",
     5,
-    0,
+    1,
     150,
     1,
     "ifTrue=teaCache"
@@ -1471,7 +1477,7 @@ var DTProperty = class {
     if (!widget || !node) return;
     if (this.customImport) await this.customImport(jsonKey, jsonValue, widget, node, config);
     else {
-      widget.value = jsonValue ?? this.defaultValue;
+      widget.value = jsonValue ?? this.getDefault(node.getModelVersion?.());
     }
   }
   async export(widget, node, config) {
@@ -1480,11 +1486,15 @@ var DTProperty = class {
       if (this.json && widget && widget.value !== void 0) config[this.json] = widget.value;
     }
   }
-  coerce(value) {
+  getDefault(version) {
+    return this.python === "num_frames" ? frameValue(this.defaultValue, version, 14) : this.defaultValue;
+  }
+  coerce(value, version) {
     if (this.type === "int" || this.type === "float") {
-      if (typeof value !== "number") return this.defaultValue || 0;
+      if (!Number.isFinite(value)) return this.getDefault(version) ?? 0;
+      const max = typeof this.max === "object" ? frameValue(this.max, version, 362) : this.max;
       if (typeof this.min === "number" && Number.isFinite(this.min) && value < this.min) return this.min;
-      if (typeof this.max === "number" && Number.isFinite(this.max) && value > this.max) return this.max;
+      if (typeof max === "number" && Number.isFinite(max) && value > max) return max;
       return this.type === "int" ? Math.round(value) : value;
     }
     if (this.type === "bool") {
@@ -2848,12 +2858,13 @@ var samplerProto = {
       const allWidgets = new Set(this.widgets?.map((w) => w.name));
       const serialisedWidgets = new Set(Object.keys(serialised.widget_values_keyed));
       const difference = new Set([...allWidgets].filter((item) => !serialisedWidgets.has(item)));
+      const version = this.getModelVersion?.();
       for (const prop of difference) {
         const propDef = findPropertyPython(prop);
         if (!propDef) continue;
         const widget = this.widgets?.find((w) => w.name === prop);
         if (!widget) continue;
-        widget.value = propDef.defaultValue;
+        widget.value = propDef.getDefault(version);
       }
     }
     this.coerceWidgetValues();
@@ -2861,13 +2872,14 @@ var samplerProto = {
     this.updateDynamicWidgets?.();
   },
   coerceWidgetValues() {
+    const version = this.getModelVersion?.();
     const corrections = [];
     for (const w of this.widgets ?? []) {
       const prop = findPropertyPython(w.name);
       if (!prop) {
         continue;
       }
-      const coerced = prop.coerce(w.value);
+      const coerced = prop.coerce(w.value, version);
       if (coerced !== w.value) {
         corrections.push({ name: w.name, value: w.value, coerced });
         w.value = coerced;

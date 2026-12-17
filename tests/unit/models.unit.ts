@@ -1037,3 +1037,56 @@ test("late server checks cannot overwrite a newer connection state", async () =>
     await updateServerConnection(node);
     assert.equal(widget.value.value.file, original.value.file);
 });
+
+test("sampler restores numeric frame defaults and applies limits for the saved model", async () => {
+    const hooks = registerHooks({
+        resolve(specifier, context, nextResolve) {
+            return specifier === "../../scripts/app.js"
+                ? { url: "data:text/javascript,export const app = window.comfyAPI.app.app;", shortCircuit: true }
+                : nextResolve(specifier, context);
+        },
+    });
+    const { samplerProto } = await import("../../web/src/ComfyUI-DrawThings-gRPC").finally(() => hooks.deregister());
+    const frames = { name: "num_frames", value: 14 };
+    const node: any = { widgets: [{ name: "model", options: { modelType: "models" } }, frames] };
+    await useSamplerPrototype(node);
+    Object.assign(node, samplerProto);
+    const previous = app.extensionManager.toast;
+    app.extensionManager.toast = { add() {} };
+    try {
+        for (const [version, expected, max] of [
+            ["minimax_h3", 124, 362],
+            ["ltx2_3", 121, 249],
+            ["svd_i2v", 14, 25],
+            ["unknown", 14, 362],
+        ] as const) {
+            const selection = getMenuItem(model("Saved", version));
+            node.onConfigure({ widget_values_keyed: { model: selection } });
+            assert.equal(frames.value, expected);
+            node.onConfigure({ widget_values_keyed: { model: selection, num_frames: max } });
+            assert.equal(frames.value, max);
+            frames.value = max + 1;
+            node.onConfigure({});
+            assert.equal(frames.value, max);
+        }
+    } finally {
+        app.extensionManager.toast = previous;
+    }
+});
+
+test("sampler property limits preserve valid workflow values", async () => {
+    const { findPropertyPython } = await import("../../web/src/configProperties");
+    const steps = findPropertyPython("steps")!;
+    for (const [name, min, max] of [
+        ["start_frame_guidance", 0, 25],
+        ["mask_blur", 0, 50],
+        ["mask_blur_outset", -1000, 1000],
+        ["tea_cache_start", steps.min!, steps.max as number],
+    ] as const) {
+        const prop = findPropertyPython(name)!;
+        assert.equal(prop.coerce(min), min);
+        assert.equal(prop.coerce(max), max);
+        assert.equal(prop.coerce(min - 1), min);
+        assert.equal(prop.coerce(max + 1), max);
+    }
+});

@@ -60,7 +60,7 @@ class DrawThingsSampler:
                 "height": ("INT", { "default": 512, "min": 128, "max": 8192, "step": 64},),
                 # upscaler
                 "steps": ("INT", { "default": 20, "min": 1, "max": 150, "tooltip": "The number of steps used in the denoising process." },),
-                "num_frames": ("INT", { "default": 14, "min": 1, "max": 257, "step": 1, "tooltip": "The total number of frames to be generated. This value will be rounded up to the next valid value for the selected model."}),
+                "num_frames": ("INT", { "default": 14, "min": 1, "max": 362, "step": 1, "tooltip": "The total number of frames to be generated. This value will be rounded up to the next valid value for the selected model."}),
                 "cfg": ("FLOAT", { "default": 4.5, "min": 0.0, "max": 50.0, "step": 0.1, "round": 0.01, "tooltip": "The Classifier-Free Guidance scale balances creativity and adherence to the prompt. Higher values result in images more closely matching the prompt however too high values will negatively impact quality." },),
                 "cfg_zero_star": ("BOOLEAN", { "default": False }),
                 "cfg_zero_star_init_steps": ("INT", { "default": 0, "min": 0, "max": 50, "step": 1}),
@@ -84,7 +84,7 @@ class DrawThingsSampler:
                 "clip_skip": ("INT", { "default": 1, "min": 1, "max": 23, "step": 1}),
                 "sharpness": ("FLOAT", { "default": 0.6,"min": 0.0,"max": 30.0,"step": 0.1,"round": 0.1 }),
                 "mask_blur": ("FLOAT", { "default": 1.5, "min": 0.0, "max": 50.0, "step": 0.1, "round": 0.1 },),
-                "mask_blur_outset": ("INT", { "default": 0, "min": -100, "max": 1000, "step": 1},),
+                "mask_blur_outset": ("INT", { "default": 0, "min": -1000, "max": 1000, "step": 1},),
                 "preserve_original": ("BOOLEAN", { "default": True}),
                 # face_restoration
                 "high_res_fix": ("BOOLEAN", { "default": False}),
@@ -103,7 +103,7 @@ class DrawThingsSampler:
                 "sol_attention_start": ("INT", { "default": 2, "min": 0, "max": 150, "step": 1},),
                 "sol_attention_tau": ("FLOAT", { "default": 0.5, "min": 0.0, "max": 4.0, "step": 0.05},),
                 "tea_cache": ("BOOLEAN", { "default": False}),
-                "tea_cache_start": ("INT", { "default": 5, "min": 0, "max": 1000, "step": 1},),
+                "tea_cache_start": ("INT", { "default": 5, "min": 1, "max": 150, "step": 1},),
                 "tea_cache_end": ("INT", { "default": 2, "min": -151, "max": 150, "step": 1, "tooltip": "A positive value corresponds to last step tea_cache should be appplied. Use a negative value to specify steps from the end+1. IE: -1 is the last step, -2 is the second to last step, and so on."},),
                 "tea_cache_threshold": ("FLOAT", { "default": 0.2, "min": 0, "max": 1, "step": 0.01, "round": 0.01},),
                 "tea_cache_max_skip_steps": ("INT", { "default": 3, "min": 1, "max": 50, "step": 1},),

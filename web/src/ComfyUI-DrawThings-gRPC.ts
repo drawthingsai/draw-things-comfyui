@@ -140,12 +140,13 @@ export const samplerProto: Partial<DTSampler> = {
             const serialisedWidgets = new Set(Object.keys(serialised.widget_values_keyed));
             const difference = new Set([...allWidgets].filter((item) => !serialisedWidgets.has(item)));
 
+            const version = this.getModelVersion?.();
             for (const prop of difference) {
                 const propDef = findPropertyPython(prop);
                 if (!propDef) continue;
                 const widget = this.widgets?.find((w) => w.name === prop);
                 if (!widget) continue;
-                widget.value = propDef.defaultValue;
+                widget.value = propDef.getDefault(version);
             }
         }
 
@@ -155,7 +156,7 @@ export const samplerProto: Partial<DTSampler> = {
     },
 
     coerceWidgetValues() {
-        // check each widget value
+        const version = this.getModelVersion?.();
         const corrections = [] as {
             name: string;
             value: unknown;
@@ -166,7 +167,7 @@ export const samplerProto: Partial<DTSampler> = {
             if (!prop) {
                 continue;
             }
-            const coerced = prop.coerce(w.value);
+            const coerced = prop.coerce(w.value, version);
             if (coerced !== w.value) {
                 corrections.push({ name: w.name, value: w.value, coerced });
                 w.value = coerced;
