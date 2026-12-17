@@ -1398,7 +1398,7 @@ var importers = {
     }
   },
   causal_inference: (_k, v, w, _n, _c) => {
-    if (Number.isFinite(v)) w.value = v * 4 - 3;
+    if (Number.isFinite(v) && v > 0) w.value = v * 4 - 3;
     else w.value = 0;
   },
   causal_inference_pad: (_k, v, w, _n, _c) => {
@@ -1415,35 +1415,31 @@ var importers = {
     else w.value = 0.85;
   }
 };
+function modelFile(selection) {
+  const model = selection?.value;
+  return model?.file ?? model?.name;
+}
 var exporters = {
-  // start_width: {},
-  // start_height: {},
-  model: async (w, _n, c) => {
-    const val = w.value;
-    if (w && val?.value) c.model = val.value.file ?? val.value.name;
+  model: (w, _n, c) => {
+    c.model = modelFile(w.value);
+  },
+  refiner_model: (w, _n, c) => {
+    c.refinerModel = modelFile(w.value);
+  },
+  upscaler: (w, _n, c) => {
+    c.upscaler = modelFile(w.value);
   },
   sampler: (w, _n, c) => {
-    if (w && typeof w.value === "string") c.sampler = samplers.indexOf(w.value);
+    if (typeof w.value === "string") c.sampler = samplers.indexOf(w.value);
   },
-  // hires_fix_start_width: {},
-  // hires_fix_start_height: {},
   seed_mode: (w, _n, c) => {
-    if (w && typeof w.value === "string") c.seed_mode = seedModes.indexOf(w.value);
+    if (typeof w.value === "string" && seedModes.includes(w.value)) c.seedMode = seedModes.indexOf(w.value);
   },
-  // decoding_tile_width: {},
-  // decoding_tile_height: {},
-  // decoding_tile_overlap: {},
-  // diffusion_tile_width: {},
-  // diffusion_tile_height: {},
-  // diffusion_tile_overlap: {},
-  // guidance_embed: (w, n, c) => {
-  // },
-  // resolution_dependent_shift: (w, n, c) => {
-  // },
-  // shift: (w, n, c) => {
-  // },
   causal_inference: (w, _n, c) => {
-    if (w && typeof w.value === "number") c.causal_inference = Math.floor((w.value + 3) / 4);
+    if (typeof w.value === "number") c.causalInference = Math.ceil(w.value / 4);
+  },
+  causal_inference_pad: (w, _n, c) => {
+    if (typeof w.value === "number") c.causalInferencePad = Math.ceil(w.value / 4);
   }
 };
 var DTProperty = class {
@@ -1545,7 +1541,7 @@ patchProp("upscaler", "getRequiredNodes", (value) => {
   if (value) return ["DrawThingsUpscaler"];
   return [];
 });
-patchProp("upscaler_scale_factor", "getRequiredNodes", () => []);
+patchProp("upscalerScaleFactor", "getRequiredNodes", () => []);
 patchProp("refinerModel", "getRequiredNodes", (value) => {
   if (value) return ["DrawThingsRefiner"];
   return [];
@@ -1594,7 +1590,7 @@ async function importConfig(sampler) {
       await prop.import(k, v, widget, sampler, config);
     }
     sampler.coerceWidgetValues();
-    sampler.updateDynamicWidgets?.();
+    await sampler.updateDynamicWidgets?.();
     const availableNodes = sampler.getConfigInputNodes();
     const missingNodes = [];
     if (requiredNodes.includes("DrawThingsUpscaler")) {
@@ -1665,7 +1661,7 @@ async function applyCnetConfig(node, controlConfig) {
   if ("globalAveragePooling" in controlConfig)
     widgets.global_average_pooling.value = !!controlConfig.globalAveragePooling;
   if ("weight" in controlConfig && typeof controlConfig.weight === "number")
-    widgets.control_weight.value = Math.min(Math.max(controlConfig.weight, 0), 1.5);
+    widgets.control_weight.value = Math.min(Math.max(controlConfig.weight, 0), 2.5);
   else widgets.control_weight.value = 1;
   if ("guidanceStart" in controlConfig && typeof controlConfig.guidanceStart === "number")
     widgets.control_start.value = Math.min(Math.max(controlConfig.guidanceStart, 0), 1);
@@ -1729,6 +1725,80 @@ function getLoraSlotWidgets(node, loraIndex) {
     weight: widgets[1],
     mode: widgets[2]
   };
+}
+
+// web/src/configExport.ts
+async function exportWidgets(node, config) {
+  for (const prop of findPropertiesByNode(node.type)) {
+    const widget = node.widgets?.find((w) => w.name === prop.python);
+    if (widget) await prop.export(widget, node, config);
+  }
+}
+function exportLoras(node) {
+  const widgets = new Map(node.widgets?.map((w) => [w.name, w.value]));
+  const loras = [];
+  for (let i = 1; i <= (node.loraCount ?? 8); i++) {
+    const suffix = i === 1 ? "" : `_${i}`;
+    const file = modelFile(widgets.get(`lora${suffix}`));
+    if (!file) continue;
+    const weight = widgets.get(`weight${suffix}`);
+    const mode = String(widgets.get(`mode${suffix}`) ?? "All").toLowerCase();
+    loras.push({ file, weight, mode });
+  }
+  return loras;
+}
+function targetBlocks(version, selection) {
+  const layout = selection === "Style and Layout";
+  if (!layout && selection !== "Style") return [];
+  if (version === "v1") return layout ? ["down_blocks.2", "mid_block", "up_blocks.1"] : ["up_blocks.1"];
+  if (version?.startsWith("sdxl"))
+    return layout ? ["down_blocks.2.attentions.1", "up_blocks.0.attentions.1"] : ["up_blocks.0.attentions.1"];
+  return [];
+}
+function exportControls(node) {
+  const values = Object.fromEntries((node.widgets ?? []).map((w) => [w.name, w.value]));
+  const file = modelFile(values.control_name);
+  if (!file) return [];
+  const model = values.control_name;
+  const input = String(values.control_input_type ?? "Unspecified");
+  return [
+    {
+      file,
+      weight: values.control_weight,
+      guidanceStart: values.control_start,
+      guidanceEnd: values.control_end,
+      globalAveragePooling: values.global_average_pooling,
+      downSamplingRate: values.down_sampling_rate,
+      inputOverride: input === "Unspecified" ? "" : input.toLowerCase(),
+      controlImportance: String(values.control_mode ?? "Balanced").toLowerCase(),
+      targetBlocks: targetBlocks(model.value.version, values.target_blocks)
+    }
+  ];
+}
+async function exportConfig(sampler) {
+  const config = {};
+  await exportWidgets(sampler, config);
+  const nodes = sampler.getConfigInputNodes();
+  for (const node of [...nodes.DrawThingsRefiner, ...nodes.DrawThingsUpscaler]) {
+    const selected = node.widgets?.find((w) => w.name === "refiner_model" || w.name === "upscaler_model");
+    if (modelFile(selected?.value)) await exportWidgets(node, config);
+  }
+  config.loras = nodes.DrawThingsLoRA.flatMap(exportLoras);
+  config.controls = nodes.DrawThingsControlNet.flatMap(exportControls);
+  return config;
+}
+async function copyConfig(sampler) {
+  const text = JSON.stringify(await exportConfig(sampler));
+  if (navigator.clipboard) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+    }
+  }
+  window.prompt(`${clipboardUnavailableMessage}
+
+Or just copy out of this box:`, text);
 }
 
 // web/src/widgets.ts
@@ -2740,7 +2810,11 @@ Note: Currently pose or scribble images are not working correctly, but depth or`
       "Removed the address, port, and tls widgets from the sampler node",
       "Added a server widget to the sampler node to select a server profile",
       'New UI to create and manage server profiles. You can reach this through the Draw Things section in the ComfyUI settings, by selecting "Manage servers" in the server widget, or from the button in the node toolbar when selecting a sampler node',
-      "Workflows will save a server profile id instead of the server address/port"
+      "Workflows will save a server profile id instead of the server address/port",
+      "Updated frame limits for MiniMax and fixed num_frames import",
+      "Fixed conflicting range for mask_blur, mask_blur_outset, start_frame_guidance and tea_cache_start",
+      "Config export now includes loras, controlnets, refiner, and upscaler config",
+      "Fixed config import/export handling of seed mode and causal inference"
     ]
   })
 ];
@@ -2939,27 +3013,11 @@ ${list.join("\n")}`;
     options.push({
       content: "Copy Draw Things config",
       callback: () => {
-        const config = {};
-        for (const w of this.widgets ?? []) {
-          const prop = findPropertyPython(w.name);
-          if (!prop) continue;
-          prop.export(w, this, config);
-        }
-        config.loras = [];
-        config.control = [];
-        const text = JSON.stringify(config);
-        const clipboard = navigator.clipboard;
-        if (clipboard) {
-          clipboard.writeText(text).catch(() => {
-            window.prompt(`${clipboardUnavailableMessage}
+        void copyConfig(this).catch((error) => {
+          alert(`Failed to copy Draw Things config
 
-Or just copy out of this box:`, text);
-          });
-        } else {
-          window.prompt(`${clipboardUnavailableMessage}
-
-Or just copy out of this box:`, text);
-        }
+${error}`);
+        });
       }
     });
     options.push(null);

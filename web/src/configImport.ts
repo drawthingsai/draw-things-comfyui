@@ -46,7 +46,7 @@ export async function importConfig(sampler: DTSampler) {
             await prop.import(k, v, widget as any, sampler as any, config);
         }
         sampler.coerceWidgetValues();
-        sampler.updateDynamicWidgets?.();
+        await sampler.updateDynamicWidgets?.();
 
         const availableNodes = sampler.getConfigInputNodes();
         const missingNodes: string[] = [];
@@ -133,7 +133,7 @@ async function applyCnetConfig(node: LGraphNode, controlConfig: Record<string, u
         widgets.global_average_pooling.value = !!controlConfig.globalAveragePooling;
 
     if ("weight" in controlConfig && typeof controlConfig.weight === "number")
-        widgets.control_weight.value = Math.min(Math.max(controlConfig.weight, 0), 1.5);
+        widgets.control_weight.value = Math.min(Math.max(controlConfig.weight, 0), 2.5);
     else widgets.control_weight.value = 1.0;
 
     if ("guidanceStart" in controlConfig && typeof controlConfig.guidanceStart === "number")

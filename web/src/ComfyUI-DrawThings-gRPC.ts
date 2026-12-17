@@ -1,5 +1,6 @@
-import type { IWidget, LGraphNode } from "@comfyorg/litegraph";
-import { clipboardUnavailableMessage, importConfig } from "./configImport.js";
+import type { LGraphNode } from "@comfyorg/litegraph";
+import { copyConfig } from "./configExport.js";
+import { importConfig } from "./configImport.js";
 import { findPropertyPython } from "./configProperties.js";
 import { DtButtonsTypeHandler } from "./lora.js";
 import { DtModelTypeHandler } from "./models.js";
@@ -235,23 +236,9 @@ export const samplerProto: Partial<DTSampler> = {
         options.push({
             content: "Copy Draw Things config",
             callback: () => {
-                const config: Record<string, unknown> = {};
-                for (const w of this.widgets ?? []) {
-                    const prop = findPropertyPython(w.name);
-                    if (!prop) continue;
-                    prop.export(w as IWidget, this, config);
-                }
-                config.loras = [];
-                config.control = [];
-                const text = JSON.stringify(config);
-                const clipboard = navigator.clipboard;
-                if (clipboard) {
-                    clipboard.writeText(text).catch(() => {
-                        window.prompt(`${clipboardUnavailableMessage}\n\nOr just copy out of this box:`, text);
-                    });
-                } else {
-                    window.prompt(`${clipboardUnavailableMessage}\n\nOr just copy out of this box:`, text);
-                }
+                void copyConfig(this as LGraphNode & Pick<DTSampler, "getConfigInputNodes">).catch((error) => {
+                    alert(`Failed to copy Draw Things config\n\n${error}`);
+                });
             },
         });
         options.push(null);

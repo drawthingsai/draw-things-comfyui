@@ -505,7 +505,7 @@ const importers: Record<string, ImportFunc> = {
         }
     },
     causal_inference: (_k, v, w, _n, _c) => {
-        if (Number.isFinite(v)) w.value = v * 4 - 3;
+        if (Number.isFinite(v) && v > 0) w.value = v * 4 - 3;
         else w.value = 0; // Default value
     },
     causal_inference_pad: (_k, v, w, _n, _c) => {
@@ -523,35 +523,32 @@ const importers: Record<string, ImportFunc> = {
     },
 };
 
+export function modelFile(selection: unknown) {
+    const model = (selection as { value?: { file?: string; name?: string } } | null)?.value;
+    return model?.file ?? model?.name;
+}
+
 const exporters: Record<string, ExportFunc> = {
-    // start_width: {},
-    // start_height: {},
-    model: async (w, _n, c) => {
-        const val = w.value as any;
-        if (w && val?.value) c.model = val.value.file ?? val.value.name;
+    model: (w, _n, c) => {
+        c.model = modelFile(w.value);
+    },
+    refiner_model: (w, _n, c) => {
+        c.refinerModel = modelFile(w.value);
+    },
+    upscaler: (w, _n, c) => {
+        c.upscaler = modelFile(w.value);
     },
     sampler: (w, _n, c) => {
-        if (w && typeof w.value === "string") c.sampler = samplers.indexOf(w.value);
+        if (typeof w.value === "string") c.sampler = samplers.indexOf(w.value);
     },
-    // hires_fix_start_width: {},
-    // hires_fix_start_height: {},
     seed_mode: (w, _n, c) => {
-        if (w && typeof w.value === "string") c.seed_mode = seedModes.indexOf(w.value);
+        if (typeof w.value === "string" && seedModes.includes(w.value)) c.seedMode = seedModes.indexOf(w.value);
     },
-    // decoding_tile_width: {},
-    // decoding_tile_height: {},
-    // decoding_tile_overlap: {},
-    // diffusion_tile_width: {},
-    // diffusion_tile_height: {},
-    // diffusion_tile_overlap: {},
-    // guidance_embed: (w, n, c) => {
-    // },
-    // resolution_dependent_shift: (w, n, c) => {
-    // },
-    // shift: (w, n, c) => {
-    // },
     causal_inference: (w, _n, c) => {
-        if (w && typeof w.value === "number") c.causal_inference = Math.floor((w.value + 3) / 4);
+        if (typeof w.value === "number") c.causalInference = Math.ceil(w.value / 4);
+    },
+    causal_inference_pad: (w, _n, c) => {
+        if (typeof w.value === "number") c.causalInferencePad = Math.ceil(w.value / 4);
     },
 };
 
@@ -705,7 +702,7 @@ patchProp("upscaler", "getRequiredNodes", (value: any) => {
     if (value) return ["DrawThingsUpscaler"];
     return [];
 });
-patchProp("upscaler_scale_factor", "getRequiredNodes", () => []);
+patchProp("upscalerScaleFactor", "getRequiredNodes", () => []);
 
 patchProp("refinerModel", "getRequiredNodes", (value: any) => {
     if (value) return ["DrawThingsRefiner"];
