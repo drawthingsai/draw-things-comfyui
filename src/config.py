@@ -1,5 +1,6 @@
 import json
 import math
+import secrets
 from pathlib import Path
 
 import numpy as np
@@ -162,15 +163,20 @@ def apply_extra(config: Config, configT: GenerationConfigurationT):
                 configT.upscaler = upscaler["upscaler_model"]
             configT.upscalerScaleFactor = upscaler.get("upscaler_scale_factor") or 0
 
-    if "refiner" in config and config["refiner"] is not None:
-        refiner = config["refiner"]
-        if (
-            "refiner_model" in refiner
-            and "value" in refiner["refiner_model"]
-            and "file" in refiner["refiner_model"]["value"]
-        ):
-            configT.refinerModel = refiner["refiner_model"]["value"]["file"]
-            configT.refinerStart = refiner.get("refiner_start") or 0.7
+    refiner = config.get("refiner")
+    if refiner:
+        model = refiner_metadata(config)
+        if model is not None:
+            configT.refinerModel = model["file"]
+            start = refiner.get("refiner_start")
+            configT.refinerStart = 0.7 if start is None else start
+
+
+def refiner_metadata(config: Config):
+    refiner = config.get("refiner")
+    selection = refiner.get("refiner_model") if refiner else None
+    model = selection.get("value") if isinstance(selection, dict) else None
+    return model if isinstance(model, dict) and model.get("file") else None
 
 
 def apply_control(config: Config, configT: GenerationConfigurationT):
@@ -191,8 +197,6 @@ def apply_control(config: Config, configT: GenerationConfigurationT):
 
         cnet = CNetType(control["model"], control.get("input_type"))
 
-        if "weight" in control:
-            controlT.weight = control["weight"]
         if "input_type" in control:
             controlT.inputOverride = DrawThingsLists.control_input_type.index(
                 control["input_type"].capitalize()
@@ -244,7 +248,8 @@ def apply_common(config: Config, configT: GenerationConfigurationT):
     if "height" in config:
         configT.startHeight = config["height"] // 64
     if "seed" in config:
-        configT.seed = int(config["seed"] % 4294967295)
+        seed = config["seed"]
+        configT.seed = secrets.randbits(32) if seed == -1 else seed % (1 << 32)
     if "seed_mode" in config:
         configT.seedMode = DrawThingsLists.seed_mode.index(config["seed_mode"]) or 0
     if "steps" in config:
@@ -285,7 +290,7 @@ def apply_conditional(config: Config, configT: GenerationConfigurationT):
         configT.cfgZeroStar = True
         configT.cfgZeroInitSteps = config.get("cfg_zero_star_init_steps") or 0
 
-    if config.get("sampler_name") == "TCD":
+    if config.get("sampler_name") in ("TCD", "TCD Trailing"):
         if "stochastic_sampling_gamma" in config:
             configT.stochasticSamplingGamma = config["stochastic_sampling_gamma"]
 

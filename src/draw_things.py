@@ -14,7 +14,7 @@ from PIL import Image
 
 from .. import cancel_request, settings
 from .audio_handler import convert_response_audio
-from .config import build_config
+from .config import build_config, refiner_metadata
 from .credentials import credentials
 from .data_types import (
     DrawThingsLists,
@@ -116,7 +116,6 @@ def get_aio_channel(connection: Connection):
 
 
 async def dt_sampler(inputs: SamplerInputs, connection: Connection):
-    positive, negative = inputs.get("positive"), inputs.get("negative")
     image, mask = inputs.get("image"), inputs.get("mask")
     version = inputs.get("version")
 
@@ -157,9 +156,8 @@ async def dt_sampler(inputs: SamplerInputs, connection: Connection):
     if mask is not None:
         maskimg = convert_mask_for_request(mask, width=width, height=height)
 
-    # hints can be with sampler, cnet, or lora
-    # get hints from sampler
-    hints: HintStack = inputs.get("hints", [])
+    # Keep upstream hints reusable across requests without copying their tensors.
+    hints: HintStack = list(inputs.get("hints") or [])
 
     # add hints from cnets
     cnets = inputs.get("control_net")
@@ -231,8 +229,8 @@ async def dt_sampler(inputs: SamplerInputs, connection: Connection):
             scaleFactor=1,
             mask=maskimg,
             hints=req_hints,
-            prompt=str(positive),
-            negativePrompt=str(negative),
+            prompt=inputs.get("positive") or "",
+            negativePrompt=inputs.get("negative") or "",
             configuration=config_fbs,
             override=override,
             user="ComfyUI",
@@ -352,8 +350,9 @@ async def dt_sampler(inputs: SamplerInputs, connection: Connection):
 
 def build_override(inputs):
     models = [inputs["model_info"]]
-    if "refiner" in inputs and "refiner_model" in inputs["refiner"]:
-        models.append(inputs["refiner"]["refiner_model"])
+    refiner = refiner_metadata(inputs)
+    if refiner is not None:
+        models.append(refiner)
     models = list(filter(lambda m: "official" not in m, models))
     models_json = json.dumps(models) if len(models) > 0 else None
     models_buf = models_json.encode("utf-8") if models_json is not None else None

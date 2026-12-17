@@ -10,12 +10,12 @@ import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from uuid import UUID, uuid4
 
 import grpc
 import grpc.aio
-import torch  # noqa: F401 -- load before patch.dict restores sys.modules
+import torch
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -59,13 +59,85 @@ def load_extension():
                 "routes",
                 "nodes",
                 "draw_things",
+                "generated.config_generated",
             )
         ]
 
 
-storage, identity, routes, nodes, network = load_extension()
+storage, identity, routes, nodes, network, generated = load_extension()
 Error = storage.ProfileError
 pb = network.imageService_pb2
+
+
+class RequestTests(unittest.IsolatedAsyncioTestCase):
+    def test_refiner_override_uses_model_metadata(self):
+        model: dict[str, object] = {"file": "ref.ckpt", "name": "Refiner"}
+        inputs = {
+            "model_info": {"official": True},
+            "refiner": {"refiner_model": {"value": model}},
+        }
+        self.assertEqual(json.loads(network.build_override(inputs).models), [model])
+        model["official"] = True
+        self.assertEqual(network.build_override(inputs).models, b"")
+
+    async def test_chained_controls_and_reused_hints(self):
+        node = nodes.DrawThingsControlNet()
+        options = dict(
+            control_input_type="Canny",
+            control_mode="Balanced",
+            control_weight=0.5,
+            control_start=0,
+            control_end=1,
+            global_average_pooling=False,
+            down_sampling_rate=1,
+            target_blocks="All",
+            invert_image=False,
+        )
+        (first,) = node.add_to_pipeline(
+            control_name={"value": {"file": "a"}}, **options
+        )
+        (stack,) = node.add_to_pipeline(
+            control_name={"value": {"file": "b"}},
+            control_net=first,
+            image=torch.zeros(1, 1, 1, 3),
+            **options,
+        )
+        self.assertEqual(len(first), 1)
+        hints = []
+        inputs = {
+            "unique_id": "1",
+            "version": "v1",
+            "model_info": {},
+            "control_net": stack,
+            "hints": hints,
+            "negative": None,
+        }
+        with (
+            patch.object(network, "get_aio_channel", return_value=MagicMock()),
+            patch.object(network, "convert_image_for_request", return_value=b"hint"),
+            patch.object(
+                network.imageService_pb2_grpc, "ImageGenerationServiceStub"
+            ) as stub,
+        ):
+            send = stub.return_value.GenerateImage
+            send.side_effect = RuntimeError("captured request")
+            for _ in range(2):
+                with self.assertRaisesRegex(RuntimeError, "captured request"):
+                    await network.dt_sampler(inputs, Mock())
+                request = send.call_args.args[0]
+                self.assertEqual((request.prompt, request.negativePrompt), ("", ""))
+                self.assertEqual(len(request.hints[0].tensors), 1)
+                self.assertEqual(hints, [])
+                config = generated.GenerationConfiguration.GetRootAs(
+                    request.configuration, 0
+                )
+                controls = [config.Controls(i) for i in range(config.ControlsLength())]
+                self.assertEqual([c.File() for c in controls], [b"a", b"b"])
+                self.assertEqual([c.Weight() for c in controls], [0.5, 0.5])
+                self.assertEqual(
+                    json.loads(request.override.controlNets),
+                    [{"file": "a"}, {"file": "b"}],
+                )
 
 
 class StorageTests(unittest.TestCase):

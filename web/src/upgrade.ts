@@ -125,7 +125,8 @@ const announcements = [
             "Updated frame limits for MiniMax and fixed num_frames import",
             "Fixed conflicting range for mask_blur, mask_blur_outset, start_frame_guidance and tea_cache_start",
             "Config export now includes loras, controlnets, refiner, and upscaler config",
-            "Fixed config import/export handling of seed mode and causal inference"
+            "Fixed config import/export handling of seed mode and causal inference",
+            "Fixed various config construction issues"
         ]
     })
 

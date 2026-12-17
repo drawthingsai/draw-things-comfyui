@@ -54,7 +54,7 @@ class DrawThingsSampler:
                 "profile_id": ("STRING", {"multiline": False, "default": "", "tooltip": "Select a saved Draw Things server profile."}),
                 "model": ("DT_MODEL", { "model_type": "models", "tooltip": "The model used for denoising the input latent." },),
                 "strength": ("FLOAT", { "default": 1.00, "min": 0.00, "max": 1.00, "step": 0.01, "tooltip": "When generating from an image, a high value allows more artistic freedom from the original. 1.0 means no influence from the existing image (a.k.a. text to image)." },),
-                "seed": ("INT", { "default": 0, "min": -1, "max": 4294967295, "control_after_generate": True, "tooltip": "The random seed used for creating the noise." },),
+                "seed": ("INT", { "default": 0, "min": -1, "max": 4294967295, "control_after_generate": True, "tooltip": "The seed used for creating the noise. Use -1 for a random seed." },),
                 "seed_mode": (DrawThingsLists.seed_mode, { "default": "ScaleAlike" }),
                 "width": ("INT", { "default": 512, "min": 128, "max": 8192, "step": 64}),
                 "height": ("INT", { "default": 512, "min": 128, "max": 8192, "step": 64},),
@@ -441,11 +441,7 @@ class DrawThingsControlNet:
     FUNCTION = "add_to_pipeline"
 
     def add_to_pipeline(self, **kwargs) -> tuple[ControlStack,]:
-        prev_cnet: ControlStackItem | None = kwargs.get("control_net", None)
-
-        cnet_list: ControlStack = list()
-        if prev_cnet is not None:
-            cnet_list.append(prev_cnet)
+        cnet_list: ControlStack = list(kwargs.get("control_net") or [])
 
         image: Tensor | None = None
         if "image" in kwargs:

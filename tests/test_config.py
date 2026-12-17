@@ -5,6 +5,7 @@ import sys
 import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import flatbuffers
 
@@ -17,6 +18,46 @@ _config = importlib.import_module(f"{_PACKAGE}.config")
 
 
 class ConfigTests(unittest.TestCase):
+    def test_seed_range_and_random_sentinel(self):
+        with patch.object(_config.secrets, "randbits", return_value=123) as random_seed:
+            for seed, expected in ((0, 0), (4294967295, 4294967295), (-1, 123)):
+                config = _config.build_config({"version": "v1", "seed": seed})
+                builder = flatbuffers.Builder(0)
+                builder.Finish(config.Pack(builder))
+                generated = importlib.import_module(
+                    f"{_PACKAGE}.generated.config_generated"
+                )
+                restored = generated.GenerationConfiguration.GetRootAs(
+                    builder.Output(), 0
+                )
+                self.assertEqual(restored.Seed(), expected)
+            random_seed.assert_called_once_with(32)
+
+    def test_tcd_variants_apply_gamma(self):
+        for sampler in ("TCD", "TCD Trailing"):
+            config = _config.build_config(
+                {
+                    "version": "v1",
+                    "sampler_name": sampler,
+                    "stochastic_sampling_gamma": 0.77,
+                }
+            )
+            self.assertEqual(config.stochasticSamplingGamma, 0.77)
+
+    def test_refiner_start_preserves_zero(self):
+        for start, expected in ((0.0, 0.0), (None, 0.7)):
+            config = _config.build_config(
+                {
+                    "version": "v1",
+                    "refiner": {
+                        "refiner_model": {"value": {"file": "ref.ckpt"}},
+                        "refiner_start": start,
+                    },
+                }
+            )
+            self.assertEqual(config.refinerModel, "ref.ckpt")
+            self.assertEqual(config.refinerStart, expected)
+
     def test_sd3_large_applies_visible_prompt_and_cfg_options(self):
         config = _config.build_config(
             {
