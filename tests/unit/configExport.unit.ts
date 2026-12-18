@@ -35,6 +35,26 @@ function sampler(values: Record<string, unknown>, inputs = {}) {
 
 const selected = (file: string, version = "v1") => ({ value: { file, version } });
 
+test("seed import, widget coercion and export preserve -1 and the full uint32 range", async () => {
+    const prop = findPropertyPython("seed")!;
+    const node = sampler({ seed: 42 });
+    const widget = node.widgets[0];
+    for (const [value, expected] of [
+        [-1, -1],
+        [0, 0],
+        [4294967295, 4294967295],
+        [4294967296, 4294967295],
+        [-2, -1],
+        [1.75, 2],
+    ]) {
+        widget.value = 42;
+        await prop.import("seed", value, widget, node, { seed: value });
+        assert.equal(prop.coerce(widget.value, "flux1"), expected);
+        widget.value = value;
+        assert.equal((await exportConfig(node)).seed, expected);
+    }
+});
+
 test("seedMode uses integer enum indices and both causal fields round up in groups of four", async () => {
     for (const [index, mode] of ["Legacy", "TorchCpuCompatible", "ScaleAlike", "NvidiaGpuCompatible"].entries()) {
         for (const [frames, result] of [

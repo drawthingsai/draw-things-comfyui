@@ -1090,3 +1090,10 @@ test("sampler property limits preserve valid workflow values", async () => {
         assert.equal(prop.coerce(max + 1), max);
     }
 });
+
+test("a null maximum skips model frame limits", async () => {
+    const { DTProperty } = await import("../../web/src/configProperties");
+    const prop = new DTProperty("value", "value", null, "value", "int", 0, 0, null, 1);
+    assert.equal(prop.coerce(22222, "flux1"), 22222);
+    assert.equal(prop.coerce(22222), 22222);
+});

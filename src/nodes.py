@@ -3,6 +3,7 @@
 import asyncio
 import os
 import sys
+from functools import lru_cache
 from typing import cast
 from uuid import uuid4
 
@@ -26,6 +27,17 @@ from .profiles import Connection, ProfileError, profiles
 from .prompt_identity import LEGACY_FIELDS, execution_identity
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "comfy"))
+
+
+class _CacheToken:
+    def __init__(self):
+        self.value = str(uuid4())
+
+
+@lru_cache(maxsize=1024)
+def _cache_token(user: str, profile_id: str, node_id: str) -> _CacheToken:
+    # Eviction simply causes a cache miss. No identities enter PNG metadata.
+    return _CacheToken()
 
 
 class DrawThingsSampler:
@@ -134,6 +146,7 @@ class DrawThingsSampler:
             "hidden": {
                 "unique_id": "UNIQUE_ID",
                 "dt_prompt": "PROMPT",
+                "dt_cache": ("DT_CACHE",),
                 "scale_factor": ("INT", { "default": 1, "min": 1, "max": 4, "step": 1}),
                 "batch_count": ("INT", { "default": 1, "min": 1, "max": 100, "step": 1}),
             },
@@ -158,11 +171,19 @@ class DrawThingsSampler:
     CATEGORY = "DrawThings"
 
     @classmethod
-    def IS_CHANGED(cls, **kwargs):
-        # ComfyUI fingerprints without a DynamicPrompt. Never reuse authorization,
-        # including for downstream nodes, failed generations or blank fallbacks.
-        # A fresh string also keeps embedded PNG prompt metadata valid JSON.
-        return str(uuid4())
+    def IS_CHANGED(
+        cls, profile_id="", dt_cache=None, unique_id="", seed=None, **kwargs
+    ):
+        # ComfyUI already fingerprints ordinary inputs and upstream nodes.
+        if seed == -1 or not profile_id:
+            return str(uuid4())
+        try:
+            user = execution_identity(dt_cache)
+            revision = profiles.revision(user, profile_id)
+        except (PermissionError, ProfileError):
+            # Force execution so sample reports the authorization error.
+            return str(uuid4())
+        return f"{_cache_token(user, profile_id, unique_id).value}:{revision}"
 
     @classmethod
     def VALIDATE_INPUTS(cls, profile_id=None):
@@ -179,6 +200,10 @@ class DrawThingsSampler:
         connection = profiles.resolve(user, profile_id)
         for key in LEGACY_FIELDS:
             kwargs.pop(key, None)
+        token = _cache_token(user, profile_id, kwargs.get("unique_id", ""))
+        # Linked seeds are unavailable during fingerprinting.
+        if kwargs.get("seed") == -1:
+            token.value = str(uuid4())
         try:
             await get_files(connection)
             # Echo may have yielded long enough for the owner to revoke access
@@ -220,6 +245,9 @@ class DrawThingsSampler:
 
                 image_np = np.array(img).astype(np.float32) / 255.0
                 tensor_image = torch.from_numpy(image_np).unsqueeze(0)
+                # ComfyUI treats a fallback as success. Retire this key so
+                # the next submission retries without disabling normal caching.
+                token.value = str(uuid4())
                 return (tensor_image, None)
 
             raise

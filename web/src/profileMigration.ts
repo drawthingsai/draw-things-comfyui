@@ -28,20 +28,27 @@ export function prepareSampler(node: LGraphNode, data: any) {
     const widgets = (node.widgets ?? []).filter((w) => w.serialize !== false);
     legacyServers.delete(node);
     if (legacy) {
-        const names = [51, 53, 55].includes(values.length)
-            ? historical.filter((name) => {
-                  if (values.length < 55 && name.startsWith("cfg_zero_star")) return false;
-                  return values.length !== 51 || !["stochastic_sampling_gamma", "causal_inference_pad"].includes(name);
-              })
-            : widgets.flatMap((w) => (w.name === "profile_id" ? ["server", "port", "use_tls"] : [w.name]));
-        const old = Object.fromEntries(names.slice(0, values.length).map((name, i) => [name, values[i]]));
-        const merged = { ...old, ...keyed };
+        // removeServerLinks can supply just the endpoint for an otherwise positional workflow.
+        // Once widget keys exist, missing keys must stay absent for onConfigure's defaults.
+        if (Object.keys(keyed).every((name) => obsolete.has(name))) {
+            const names = [51, 53, 55].includes(values.length)
+                ? historical.filter((name) => {
+                      if (values.length < 55 && name.startsWith("cfg_zero_star")) return false;
+                      return (
+                          values.length !== 51 || !["stochastic_sampling_gamma", "causal_inference_pad"].includes(name)
+                      );
+                  })
+                : widgets.flatMap((w) => (w.name === "profile_id" ? ["server", "port", "use_tls"] : [w.name]));
+            for (const [i, name] of names.slice(0, values.length).entries()) {
+                if (!(name in keyed)) keyed[name] = values[i];
+            }
+        }
         legacyServers.set(node, {
-            server: typeof merged.server === "string" ? merged.server : "",
-            port: typeof merged.port === "number" || typeof merged.port === "string" ? Number(merged.port) : 0,
-            use_tls: merged.use_tls !== false && merged.use_tls !== "false",
+            server: typeof keyed.server === "string" ? keyed.server : "",
+            port: typeof keyed.port === "number" || typeof keyed.port === "string" ? Number(keyed.port) : 0,
+            use_tls: keyed.use_tls !== false && keyed.use_tls !== "false",
         });
-        Object.assign(keyed, merged, { profile_id: "" });
+        keyed.profile_id = "";
     } else keyed.profile_id = profileId(keyed.profile_id ?? values[1]);
     clean(keyed);
     clean(data.properties);

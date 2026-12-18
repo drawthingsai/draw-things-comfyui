@@ -16,6 +16,7 @@ LEGACY_FIELDS = {
     "owner",
     "user_id",
     "dt_prompt",
+    "dt_cache",
 }
 
 
@@ -54,6 +55,11 @@ def on_prompt(data):
                     for key in LEGACY_FIELDS:
                         inputs.pop(key, None)
                     inputs.setdefault("profile_id", "")
+                    # IS_CHANGED gets no PROMPT. Pass only the trusted attribute
+                    # in a hidden input that serializes to an empty JSON object.
+                    context = UserPrompt()
+                    context.user_id = user
+                    inputs["dt_cache"] = context
         data["prompt"] = wrapped
     return data
 

@@ -1007,7 +1007,7 @@ function frameValue(map, version, fallback) {
 var propertyData = [
   ["start_width", "width", "DrawThingsSampler", "width", "int", 512, 128, 8192, 64, "roundTo64"],
   ["start_height", "height", "DrawThingsSampler", "height", "int", 512, 128, 8192, 64, "roundTo64"],
-  ["seed", "seed", "DrawThingsSampler", "seed", "int", -1, -1, null, 1, "modulo=4294967295"],
+  ["seed", "seed", "DrawThingsSampler", "seed", "int", -1, -1, 4294967295, 1],
   ["steps", "steps", "DrawThingsSampler", "steps", "int", 16, 1, 150, 1],
   ["guidance_scale", "cfg", "DrawThingsSampler", "guidanceScale", "float", 5, 0, 50, 0.1],
   ["strength", "strength", "DrawThingsSampler", "strength", "float", 1, 0, 1, 0.01],
@@ -1341,10 +1341,8 @@ var importers = {
   sampler: (_k, v, w) => {
     w.value = samplers[v];
   },
-  seed: (_k, v, w, _n) => {
-    if (typeof v === "number" && v >= 0) {
-      w.value = v;
-    }
+  seed: (_k, v, w) => {
+    if (typeof v === "number") w.value = v;
   },
   hires_fix_start_width: (_k, v, w, _n, c) => {
     if (!c.hiresFix) return;
@@ -1432,6 +1430,9 @@ var exporters = {
   sampler: (w, _n, c) => {
     if (typeof w.value === "string") c.sampler = samplers.indexOf(w.value);
   },
+  seed(w, _n, c) {
+    c.seed = this.coerce(w.value);
+  },
   seed_mode: (w, _n, c) => {
     if (typeof w.value === "string" && seedModes.includes(w.value)) c.seedMode = seedModes.indexOf(w.value);
   },
@@ -1488,7 +1489,7 @@ var DTProperty = class {
   coerce(value, version) {
     if (this.type === "int" || this.type === "float") {
       if (!Number.isFinite(value)) return this.getDefault(version) ?? 0;
-      const max = typeof this.max === "object" ? frameValue(this.max, version, 362) : this.max;
+      const max = this.max !== null && typeof this.max === "object" ? frameValue(this.max, version, 362) : this.max;
       if (typeof this.min === "number" && Number.isFinite(this.min) && value < this.min) return this.min;
       if (typeof max === "number" && Number.isFinite(max) && value > max) return max;
       return this.type === "int" ? Math.round(value) : value;
@@ -2252,18 +2253,21 @@ function prepareSampler(node, data) {
   const widgets = (node.widgets ?? []).filter((w) => w.serialize !== false);
   legacyServers.delete(node);
   if (legacy) {
-    const names = [51, 53, 55].includes(values.length) ? historical.filter((name) => {
-      if (values.length < 55 && name.startsWith("cfg_zero_star")) return false;
-      return values.length !== 51 || !["stochastic_sampling_gamma", "causal_inference_pad"].includes(name);
-    }) : widgets.flatMap((w) => w.name === "profile_id" ? ["server", "port", "use_tls"] : [w.name]);
-    const old = Object.fromEntries(names.slice(0, values.length).map((name, i) => [name, values[i]]));
-    const merged = { ...old, ...keyed };
+    if (Object.keys(keyed).every((name) => obsolete.has(name))) {
+      const names = [51, 53, 55].includes(values.length) ? historical.filter((name) => {
+        if (values.length < 55 && name.startsWith("cfg_zero_star")) return false;
+        return values.length !== 51 || !["stochastic_sampling_gamma", "causal_inference_pad"].includes(name);
+      }) : widgets.flatMap((w) => w.name === "profile_id" ? ["server", "port", "use_tls"] : [w.name]);
+      for (const [i, name] of names.slice(0, values.length).entries()) {
+        if (!(name in keyed)) keyed[name] = values[i];
+      }
+    }
     legacyServers.set(node, {
-      server: typeof merged.server === "string" ? merged.server : "",
-      port: typeof merged.port === "number" || typeof merged.port === "string" ? Number(merged.port) : 0,
-      use_tls: merged.use_tls !== false && merged.use_tls !== "false"
+      server: typeof keyed.server === "string" ? keyed.server : "",
+      port: typeof keyed.port === "number" || typeof keyed.port === "string" ? Number(keyed.port) : 0,
+      use_tls: keyed.use_tls !== false && keyed.use_tls !== "false"
     });
-    Object.assign(keyed, merged, { profile_id: "" });
+    keyed.profile_id = "";
   } else keyed.profile_id = profileId(keyed.profile_id ?? values[1]);
   clean(keyed);
   clean(data.properties);

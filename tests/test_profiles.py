@@ -413,6 +413,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             "server": "evil",
             "owner": "alice",
             "dt_prompt": {"user_id": "alice"},
+            "dt_cache": {"user_id": "alice"},
             "shared_secret": SECRET,
         }
         data = {
@@ -435,7 +436,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
                 {
                     "1": {
                         "class_type": "DrawThingsSampler",
-                        "inputs": {"profile_id": uid},
+                        "inputs": {"profile_id": uid, "dt_cache": {}},
                     }
                 },
             )
@@ -480,12 +481,68 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             ]:
                 self.assertNotIn(value, json.dumps([kwargs, prompts["alice"]]))
             # ComfyUI embeds is_changed in SaveImage prompt metadata.
-            marker = sampler.IS_CHANGED(dt_prompt=prompts["alice"])
+            alice = prompts["alice"]["1"]["inputs"]
+            bob = prompts["bob"]["1"]["inputs"]
+            marker = sampler.IS_CHANGED(**alice)
             json.dumps(marker, allow_nan=False)
+            self.assertEqual(marker, sampler.IS_CHANGED(**alice))
+            self.assertNotEqual(marker, sampler.IS_CHANGED(**bob))
             self.assertNotEqual(
-                marker,
-                sampler.IS_CHANGED(dt_prompt=prompts["bob"]),
+                marker, sampler.IS_CHANGED(**json.loads(json.dumps(alice)))
             )
+
+    async def test_sampler_cache_across_submissions(self):
+        uid = self.store.create("alice", {**PROFILE, "global": True})["id"]
+        sampler = nodes.DrawThingsSampler()
+
+        async def submit(user):
+            node = {"class_type": "DrawThingsSampler", "inputs": {"profile_id": uid}}
+            response = await self.client.post(
+                "/prompt", json={"prompt": {"1": node}}, headers={"Comfy-User": user}
+            )
+            self.assertEqual(response.status, 200)
+            return self.prompts[-1]["1"]["inputs"]
+
+        alice = await submit("alice")
+        bob = await submit("bob")
+        marker = sampler.IS_CHANGED(**alice, seed=42)
+        self.assertEqual(marker, sampler.IS_CHANGED(**await submit("alice"), seed=42))
+        self.assertNotEqual(marker, sampler.IS_CHANGED(**bob, seed=42))
+        self.assertNotEqual(
+            sampler.IS_CHANGED(**alice, seed=-1), sampler.IS_CHANGED(**alice, seed=-1)
+        )
+        self.store.update("alice", uid, {"name": "Renamed"})
+        self.assertEqual(marker, sampler.IS_CHANGED(**alice, seed=42))
+        self.store.update("alice", uid, {"port": 7860})
+        self.assertNotEqual(marker, sampler.IS_CHANGED(**alice, seed=42))
+        # Check permissions again even if a prompt was queued before revocation.
+        bob_marker = sampler.IS_CHANGED(**bob)
+        self.store.update("alice", uid, {"global": False})
+        self.assertNotEqual(bob_marker, sampler.IS_CHANGED(**bob))
+        self.assertNotEqual(sampler.IS_CHANGED(**bob), sampler.IS_CHANGED(**bob))
+        self.store.delete("alice", uid)
+        self.assertNotEqual(sampler.IS_CHANGED(**alice), sampler.IS_CHANGED(**alice))
+
+    async def test_linked_seed_cache_after_execution(self):
+        uid = self.store.create("alice", PROFILE)["id"]
+        prompt = identity.UserPrompt()
+        prompt.user_id = "alice"
+        sampler = nodes.DrawThingsSampler()
+        inputs = {"profile_id": uid, "dt_cache": prompt, "unique_id": "1"}
+        # ComfyUI supplies None for linked inputs until execution.
+        before = sampler.IS_CHANGED(**inputs, seed=None)
+        with (
+            patch.object(nodes.settings, "blank_on_error", True),
+            patch.object(nodes, "get_files", AsyncMock()),
+            patch.object(sampler, "_sample_impl", AsyncMock()) as generate,
+        ):
+            await sampler.sample(**inputs, dt_prompt=prompt, seed=42)
+            generate.assert_awaited_once_with(
+                storage.Connection(**CONFIG), unique_id="1", seed=42
+            )
+            self.assertEqual(before, sampler.IS_CHANGED(**inputs, seed=None))
+            await sampler.sample(**inputs, dt_prompt=prompt, seed=-1)
+            self.assertNotEqual(before, sampler.IS_CHANGED(**inputs, seed=None))
 
     async def test_revocation_during_echo_and_unknown_user(self):
         uid = self.store.create("alice", PROFILE | {"global": True})["id"]
@@ -559,7 +616,19 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
                 await sampler.sample(uid, prompt)
             self.assertEqual(str(caught.exception), AUTH_MESSAGE)
             echo.side_effect = Error("connection_failed", "Offline", 502)
-            image, audio = await sampler.sample(uid, prompt, width=240, height=160)
+
+            def fingerprint():
+                return sampler.IS_CHANGED(
+                    profile_id=uid, dt_cache=prompt, unique_id="1"
+                )
+
+            before = fingerprint()
+            self.assertEqual(before, fingerprint())
+            image, audio = await sampler.sample(
+                uid, prompt, unique_id="1", width=240, height=160
+            )
+            self.assertNotEqual(before, fingerprint())
+            self.assertEqual(fingerprint(), fingerprint())
             self.assertEqual(tuple(image.shape), (1, 160, 240, 3))
             self.assertIsNone(audio)
             echo.side_effect = asyncio.CancelledError()

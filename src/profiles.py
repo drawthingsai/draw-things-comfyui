@@ -239,6 +239,10 @@ class ProfileStore:
                 else None,
             }
 
+    def revision(self, user, uid) -> str:
+        with self._access(user) as data:
+            return _lookup(data, user, uid).get("revision", uid)
+
     def resolve(self, user, uid) -> Connection:
         with self._access(user) as data:
             return _connection(_lookup(data, user, uid))

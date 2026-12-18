@@ -94,7 +94,7 @@ export const propertyData: [
 ][] = [
     ["start_width", "width", "DrawThingsSampler", "width", "int", 512, 128, 8192, 64, "roundTo64"],
     ["start_height", "height", "DrawThingsSampler", "height", "int", 512, 128, 8192, 64, "roundTo64"],
-    ["seed", "seed", "DrawThingsSampler", "seed", "int", -1, -1, null, 1, "modulo=4294967295"],
+    ["seed", "seed", "DrawThingsSampler", "seed", "int", -1, -1, 4294967295, 1],
     ["steps", "steps", "DrawThingsSampler", "steps", "int", 16, 1, 150, 1],
     ["guidance_scale", "cfg", "DrawThingsSampler", "guidanceScale", "float", 5, 0, 50, 0.1],
     ["strength", "strength", "DrawThingsSampler", "strength", "float", 1, 0, 1, 0.01],
@@ -444,14 +444,8 @@ const importers: Record<string, ImportFunc> = {
     sampler: (_k, v, w) => {
         w.value = samplers[v];
     },
-    seed: (_k, v, w, _n) => {
-        if (typeof v === "number" && v >= 0) {
-            w.value = v;
-            // Originally was setting to "fixed" if the config has a specific seed
-            // but then I realised copying a config from draw things *always* has a seed
-            // const controlWidget = n.widgets.find((w) => w.name === "control_after_generate")
-            // if (controlWidget) controlWidget.value = "fixed"
-        }
+    seed: (_k, v, w) => {
+        if (typeof v === "number") w.value = v;
     },
     hires_fix_start_width: (_k, v, w, _n, c) => {
         if (!c.hiresFix) return;
@@ -541,6 +535,9 @@ const exporters: Record<string, ExportFunc> = {
     sampler: (w, _n, c) => {
         if (typeof w.value === "string") c.sampler = samplers.indexOf(w.value);
     },
+    seed(this: DTProperty, w, _n, c) {
+        c.seed = this.coerce(w.value);
+    },
     seed_mode: (w, _n, c) => {
         if (typeof w.value === "string" && seedModes.includes(w.value)) c.seedMode = seedModes.indexOf(w.value);
     },
@@ -560,7 +557,7 @@ export class DTProperty {
     type: string | undefined;
     defaultValue: any;
     min?: number;
-    max?: number | string | Partial<Record<ModelVersion, number>>;
+    max?: number | string | null | Partial<Record<ModelVersion, number>>;
     step?: number;
     spec?: string;
     values?: any[];
@@ -633,7 +630,8 @@ export class DTProperty {
     coerce(value: any, version?: string) {
         if (this.type === "int" || this.type === "float") {
             if (!Number.isFinite(value)) return this.getDefault(version) ?? 0;
-            const max = typeof this.max === "object" ? frameValue(this.max, version, 362) : this.max;
+            const max =
+                this.max !== null && typeof this.max === "object" ? frameValue(this.max, version, 362) : this.max;
             if (typeof this.min === "number" && Number.isFinite(this.min) && value < this.min) return this.min;
             if (typeof max === "number" && Number.isFinite(max) && value > max) return max;
             return this.type === "int" ? Math.round(value) : value;

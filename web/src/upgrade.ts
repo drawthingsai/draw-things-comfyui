@@ -7,7 +7,7 @@ export async function checkVersion() {
     // instead of doing it like this, we're going to...
     // - only consider the latest version
     // - record the version numbers that have been announced
-    // - if the latest announcement isn't in the lsit of versions, show it and record
+    // - if the latest announcement isn't in the list of versions, show it and record
     const announced = await getAnnounced();
     const latestAnnouncement = announcements[announcements.length - 1];
     if (!announced.includes(latestAnnouncement.version)) {
@@ -118,8 +118,7 @@ const announcements = [
     },
     announcement("2.0.0", {
         changes: [
-            "Removed the address, port, and tls widgets from the sampler node",
-            "Added a server widget to the sampler node to select a server profile",
+            "Replaced address, port, and tls widgets with a single server widget",
             "New UI to create and manage server profiles. You can reach this through the Draw Things section in the ComfyUI settings, by selecting \"Manage servers\" in the server widget, or from the button in the node toolbar when selecting a sampler node",
             "Workflows will save a server profile id instead of the server address/port",
             "Updated frame limits for MiniMax and fixed num_frames import",

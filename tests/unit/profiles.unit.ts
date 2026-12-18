@@ -124,6 +124,22 @@ test("positional and keyed legacy layouts preserve generation settings and disca
     }
 });
 
+test("keyed legacy samplers leave newly inserted widgets absent for model-specific defaults", () => {
+    const node: any = {
+        widgets: ["settings", "profile_id", "model", "steps", "width"].map((name) => ({ name, value: 20 })),
+    };
+    const endpoint = { server: "localhost", port: 1234, use_tls: false };
+    const data: any = {
+        widgets_values: ["All", "localhost", 1234, false, "saved", 512],
+        widget_values_keyed: { settings: "All", ...endpoint, model: "saved", width: 512 },
+    };
+    prepareSampler(node, data);
+    assert.equal("steps" in data.widget_values_keyed, false);
+    assert.equal("steps" in data.widgets_values_named, false);
+    assert.deepEqual(data.widgets_values, ["All", "", "saved", 20, 512]);
+    assert.deepEqual(legacyServers.get(node), endpoint);
+});
+
 test("named widget values, unknown IDs and obsolete linked inputs", () => {
     const node: any = { widgets: [{ name: "settings" }, { name: "profile_id" }, { name: "model" }] };
     const data: any = {
