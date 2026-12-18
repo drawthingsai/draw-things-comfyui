@@ -55,28 +55,39 @@ test("seed import, widget coercion and export preserve -1 and the full uint32 ra
     }
 });
 
-test("seedMode uses integer enum indices and both causal fields round up in groups of four", async () => {
+test("seedMode uses integer enum indices", async () => {
     for (const [index, mode] of ["Legacy", "TorchCpuCompatible", "ScaleAlike", "NvidiaGpuCompatible"].entries()) {
-        for (const [frames, result] of [
-            [0, 0],
-            [1, 1],
-            [4, 1],
-            [5, 2],
-            [8, 2],
-            [129, 33],
-        ]) {
-            const config = await exportConfig(
-                sampler({ seed_mode: mode, causal_inference: frames, causal_inference_pad: frames }),
-            );
-            assert.deepEqual(config, {
-                seedMode: index,
-                causalInference: result,
-                causalInferencePad: result,
-                controls: [],
-                loras: [],
-            });
-        }
+        assert.equal((await exportConfig(sampler({ seed_mode: mode }))).seedMode, index);
     }
+});
+
+test("causal inference and padding round trip independently, including disabled inference", async () => {
+    for (const [ci, pad, frames, padding] of [
+        [2, 1, 5, 4],
+        [0, 1, 0, 4],
+        [1, 0, 1, 0],
+        [5, 2, 17, 8],
+        [33, 32, 129, 128],
+    ]) {
+        const config = { causalInference: ci, causalInferencePad: pad };
+        const target = sampler({ causal_inference: 9, causal_inference_pad: 12 });
+        for (const widget of target.widgets) {
+            const prop = findPropertyPython(widget.name)!;
+            const key = prop.json! as keyof typeof config;
+            await prop.import(key, config[key], widget, target, config);
+        }
+        assert.deepEqual(
+            target.widgets.map((w: any) => w.value),
+            [frames, padding],
+        );
+        assert.deepEqual(await exportConfig(target), { ...config, controls: [], loras: [] });
+    }
+});
+
+test("incomplete groups of four match generation", async () => {
+    const config = await exportConfig(sampler({ causal_inference: 4, causal_inference_pad: 5 }));
+    assert.equal(config.causalInference, 1);
+    assert.equal(config.causalInferencePad, 1);
 });
 
 function lora(file: string) {

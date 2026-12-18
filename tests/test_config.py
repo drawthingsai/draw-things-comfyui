@@ -112,6 +112,33 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.causalInference, 3)
         self.assertEqual(config.causalInferencePad, 2)
 
+    def test_causal_inference_flatbuffer_values(self):
+        generated = importlib.import_module(f"{_PACKAGE}.generated.config_generated")
+        for frames, padding, ci, pad in (
+            (5, 4, 2, 1),
+            (0, 4, 0, 1),
+            (1, 0, 1, 0),
+            (17, 8, 5, 2),
+            (129, 128, 33, 32),
+            (4, 5, 1, 1),
+        ):
+            with self.subTest(frames=frames, padding=padding):
+                config = _config.build_config(
+                    {
+                        "version": "wan_v2.2_5b",
+                        "causal_inference": frames,
+                        "causal_inference_pad": padding,
+                    }
+                )
+                builder = flatbuffers.Builder(0)
+                builder.Finish(config.Pack(builder))
+                restored = generated.GenerationConfiguration.GetRootAs(
+                    builder.Output(), 0
+                )
+                self.assertEqual(restored.CausalInferenceEnabled(), ci > 0)
+                self.assertEqual(restored.CausalInference(), ci)
+                self.assertEqual(restored.CausalInferencePad(), pad)
+
     def test_minimax_applies_frames_and_tea_cache(self):
         config = _config.build_config(
             {

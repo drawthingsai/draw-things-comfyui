@@ -393,9 +393,8 @@ test.describe("Lora", () => {
 
         // load the config with both lora nodes connected, assert no message
         await sampler?.selectContextMenuOption("Paste Draw Things config");
-        const firstLora = await comfy.getNodeRef(25);
         await expect
-            .poll(() => firstLora!.getAllWidgetValues())
+            .poll(() => secondLora!.getAllWidgetValues())
             .toMatchObject({
                 lora_4: { value: { file: configs.lora12.loras[11].file } },
                 weight_4: configs.lora12.loras[11].weight,
@@ -441,7 +440,7 @@ test.describe("Lora", () => {
         const modelB = { value: { file: "dmd2_sdxl_4_step_lora_f16.ckpt" } };
 
         await expect
-            .poll(() => secondLora!.getAllWidgetValues())
+            .poll(() => firstLora!.getAllWidgetValues())
             .toMatchObject({
                 lora: modelA,
                 weight: 0.1,
@@ -470,7 +469,7 @@ test.describe("Lora", () => {
             });
 
         await expect
-            .poll(() => firstLora!.getAllWidgetValues())
+            .poll(() => secondLora!.getAllWidgetValues())
             .toMatchObject({
                 lora: modelA,
                 weight: 0.9,
@@ -632,9 +631,8 @@ test.describe("Controlnet", () => {
 
         // load the config with both cnet nodes connected, assert no message
         await sampler?.selectContextMenuOption("Paste Draw Things config");
-        const firstCnet = await comfy.getNodeRef(29);
         await expect
-            .poll(() => firstCnet!.getAllWidgetValues())
+            .poll(() => secondCnet!.getAllWidgetValues())
             .toMatchObject({
                 control_name: { value: { file: configs.cnet2.controls[1].file } },
                 control_weight: configs.cnet2.controls[1].weight,
@@ -681,7 +679,7 @@ test.describe("Controlnet", () => {
         await expect(toast).toContainText("1 x DrawThingsControlNet");
 
         await expect
-            .poll(() => firstCnet!.getAllWidgetValues())
+            .poll(() => secondCnet!.getAllWidgetValues())
             .toMatchObject({
                 control_name: {
                     value: {
@@ -696,7 +694,7 @@ test.describe("Controlnet", () => {
             });
 
         await expect
-            .poll(() => secondCnet!.getAllWidgetValues())
+            .poll(() => firstCnet!.getAllWidgetValues())
             .toMatchObject({
                 control_name: {
                     value: { file: "controlnet_depth_sdxl_v1.0_mid_f16.ckpt" },

@@ -46,7 +46,11 @@ Errors have shape `{ error: { code: string, message: string } }`. ComfyUI's prom
 
 `DrawThingsSampler` replaces the three connection widgets immediately after `settings` with required `profile_id: STRING` (single line, empty default). The hidden `dt_prompt: PROMPT` is backend-only. Persist only the UUID. Apply the user's default only when creating a new node. Never silently substitute a different profile for an empty, unavailable or legacy reference. The frontend normalizes historical positional and keyed layouts before configuration. It holds the previous endpoint in memory for explicit review and removes it on export. The backend cannot remove arbitrary workflow metadata supplied by a client.
 
-The on-prompt handler carries the submitting user on a Python dict subclass. Other handlers should mutate the prompt in place or preserve the subclass and attribute. Converting it to a plain dict or round-tripping through JSON causes execution to fail closed. The handler discards legacy sampler fields and client-supplied sampler cache fingerprints. ComfyUI gives IS_CHANGED an empty hidden prompt. The sampler returns a fresh random UUID on every check to disable output reuse, including downstream cache hits, even for renames and unchanged profiles. It resolves access before discovery and again before generation. Already-started RPCs are not revoked.
+The on-prompt handler carries the submitting user on a Python dict subclass. Other handlers should mutate the prompt in place or preserve the subclass and attribute. Converting it to a plain dict or round-tripping through JSON causes execution to fail closed. The handler discards legacy sampler fields and client-supplied sampler cache fingerprints. ComfyUI calls `IS_CHANGED` without the submitting prompt, so the handler also supplies trusted user context in the hidden `dt_cache` input.
+
+For fixed seeds, the sampler combines a per-user, per-profile, per-node token with the current endpoint revision. ComfyUI also checks ordinary inputs and upstream nodes. Renaming a profile preserves cached results. Changing the endpoint invalidates them. A missing or inaccessible profile forces a cache miss so execution can report the error. A random seed (`-1`) or a blank fallback image prevents reuse on the next run.
+
+The sampler resolves access before discovery and again before generation. Already-started RPCs are not revoked.
 
 ## Storage and trust
 

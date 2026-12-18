@@ -10,7 +10,7 @@ import type { ComfyExtension, DTSampler } from "./types.js";
 import { checkVersion } from "./upgrade.js";
 import { getApi, getApp, plainWidgetValues, setCallback, updateProto } from "./util.js";
 
-export const nodePackVersion = "1.15.3";
+export const nodePackVersion = "2.0.0";
 
 const extension: ComfyExtension = {
     name: "core",
@@ -89,7 +89,7 @@ const extension: ComfyExtension = {
             category: ["Draw Things", "Nodes", "Z Error handling"],
             tooltip:
                 "This is a workaround to allow batch execution to continue even if a request fails." +
-                "\nNot recommended for most uses cases, since errors will be silently ignored an caching will be disabled.",
+                "\nNot recommended for most uses cases, since errors will be replaced with blank images. Failed requests will be retried on the next run.",
             onChange: async (value) => {
                 await syncSettings({ blank_on_error: value as boolean });
             },
@@ -215,6 +215,9 @@ export const samplerProto: Partial<DTSampler> = {
             lora = lora.getInputNode(lora.findInputSlot("lora_stack"));
         }
 
+        // We walked from the sampler upstream. Both paste and copy use execution order.
+        inputs.DrawThingsControlNet.reverse();
+        inputs.DrawThingsLoRA.reverse();
         return inputs;
     },
 

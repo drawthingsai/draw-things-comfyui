@@ -499,11 +499,11 @@ const importers: Record<string, ImportFunc> = {
         }
     },
     causal_inference: (_k, v, w, _n, _c) => {
-        if (Number.isFinite(v) && v > 0) w.value = v * 4 - 3;
+        if (Number.isFinite(v) && v > 0) w.value = (v - 1) * 4 + 1;
         else w.value = 0; // Default value
     },
     causal_inference_pad: (_k, v, w, _n, _c) => {
-        if (w && typeof v === "number") w.value = v * 4;
+        w.value = Number.isFinite(v) && v > 0 ? v * 4 : 0;
     },
     // since upscaler and refiner live in different nodes, it's easier to do
     // coercion in the import function
@@ -542,10 +542,11 @@ const exporters: Record<string, ExportFunc> = {
         if (typeof w.value === "string" && seedModes.includes(w.value)) c.seedMode = seedModes.indexOf(w.value);
     },
     causal_inference: (w, _n, c) => {
-        if (typeof w.value === "number") c.causalInference = Math.ceil(w.value / 4);
+        // The first frame forms its own group. Only complete groups of four follow it.
+        if (typeof w.value === "number") c.causalInference = w.value > 0 ? 1 + Math.floor((w.value - 1) / 4) : 0;
     },
     causal_inference_pad: (w, _n, c) => {
-        if (typeof w.value === "number") c.causalInferencePad = Math.ceil(w.value / 4);
+        if (typeof w.value === "number") c.causalInferencePad = Math.floor(Math.max(0, w.value) / 4);
     },
 };
 

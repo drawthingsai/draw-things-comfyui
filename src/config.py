@@ -376,15 +376,12 @@ def apply_conditional(config: Config, configT: GenerationConfigurationT):
         if "start_frame_guidance" in config:
             configT.startFrameCfg = config["start_frame_guidance"]
 
-    if model.causal_inference:
-        if "causal_inference" in config:
-            if config["causal_inference"] > 0:
-                configT.causalInferenceEnabled = True
-                configT.causalInference = (config["causal_inference"] + 3) // 4
-                if "causal_inference_pad" in config:
-                    configT.causalInferencePad = config["causal_inference_pad"] // 4
-            else:
-                configT.causalInferenceEnabled = False
+    if model.causal_inference and "causal_inference" in config:
+        frames = config["causal_inference"]
+        configT.causalInferenceEnabled = frames > 0
+        # Only inference has a separate first frame. Padding counts full groups.
+        configT.causalInference = 1 + (frames - 1) // 4 if frames > 0 else 0
+        configT.causalInferencePad = max(0, config.get("causal_inference_pad", 0)) // 4
 
     if model.sdxl:
         if "height" in config:

@@ -1396,11 +1396,11 @@ var importers = {
     }
   },
   causal_inference: (_k, v, w, _n, _c) => {
-    if (Number.isFinite(v) && v > 0) w.value = v * 4 - 3;
+    if (Number.isFinite(v) && v > 0) w.value = (v - 1) * 4 + 1;
     else w.value = 0;
   },
   causal_inference_pad: (_k, v, w, _n, _c) => {
-    if (w && typeof v === "number") w.value = v * 4;
+    w.value = Number.isFinite(v) && v > 0 ? v * 4 : 0;
   },
   // since upscaler and refiner live in different nodes, it's easier to do
   // coercion in the import function
@@ -1437,10 +1437,10 @@ var exporters = {
     if (typeof w.value === "string" && seedModes.includes(w.value)) c.seedMode = seedModes.indexOf(w.value);
   },
   causal_inference: (w, _n, c) => {
-    if (typeof w.value === "number") c.causalInference = Math.ceil(w.value / 4);
+    if (typeof w.value === "number") c.causalInference = w.value > 0 ? 1 + Math.floor((w.value - 1) / 4) : 0;
   },
   causal_inference_pad: (w, _n, c) => {
-    if (typeof w.value === "number") c.causalInferencePad = Math.ceil(w.value / 4);
+    if (typeof w.value === "number") c.causalInferencePad = Math.floor(Math.max(0, w.value) / 4);
   }
 };
 var DTProperty = class {
@@ -2811,8 +2811,7 @@ Note: Currently pose or scribble images are not working correctly, but depth or`
   },
   announcement("2.0.0", {
     changes: [
-      "Removed the address, port, and tls widgets from the sampler node",
-      "Added a server widget to the sampler node to select a server profile",
+      "Replaced address, port, and tls widgets with a single server widget",
       'New UI to create and manage server profiles. You can reach this through the Draw Things section in the ComfyUI settings, by selecting "Manage servers" in the server widget, or from the button in the node toolbar when selecting a sampler node',
       "Workflows will save a server profile id instead of the server address/port",
       "Updated frame limits for MiniMax and fixed num_frames import",
@@ -2834,7 +2833,7 @@ function announcement(version, opts) {
 }
 
 // web/src/ComfyUI-DrawThings-gRPC.ts
-var nodePackVersion = "1.15.3";
+var nodePackVersion = "2.0.0";
 var extension3 = {
   name: "core",
   getCustomWidgets() {
@@ -2903,7 +2902,7 @@ var extension3 = {
       name: "Return a blank image if the request fails",
       defaultValue: false,
       category: ["Draw Things", "Nodes", "Z Error handling"],
-      tooltip: "This is a workaround to allow batch execution to continue even if a request fails.\nNot recommended for most uses cases, since errors will be silently ignored an caching will be disabled.",
+      tooltip: "This is a workaround to allow batch execution to continue even if a request fails.\nNot recommended for most uses cases, since errors will be replaced with blank images. Failed requests will be retried on the next run.",
       onChange: async (value) => {
         await syncSettings({ blank_on_error: value });
       }
@@ -2999,6 +2998,8 @@ ${list.join("\n")}`;
       inputs.DrawThingsLoRA.push(lora);
       lora = lora.getInputNode(lora.findInputSlot("lora_stack"));
     }
+    inputs.DrawThingsControlNet.reverse();
+    inputs.DrawThingsLoRA.reverse();
     return inputs;
   },
   getExtraMenuOptions(_canvas, options) {
