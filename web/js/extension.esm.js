@@ -492,13 +492,16 @@ function restoreModelLabel(selection) {
     }
   };
 }
+function modelSelection(node, widget, fallback) {
+  return widget.value === "Not connected" || widget.value === "Click to retry" ? node._lastSelectedModel?.[widget.name] ?? fallback : widget.value;
+}
 function restoreModelSelections(node) {
   const selections = node._lastSelectedModel ?? {};
   for (const widget of node.widgets ?? []) {
     const type = widget.options?.modelType;
     if (!type) continue;
     const saved = selections[widget.name];
-    const value = widget.value === "Not connected" || widget.value === "Click to retry" ? saved ?? (type === "textualInversions" ? "..." : "(None selected)") : widget.value;
+    const value = modelSelection(node, widget, type === "textualInversions" ? "..." : "(None selected)");
     widget.value = restoreModelLabel(value);
     if (saved) selections[widget.name] = restoreModelLabel(saved);
   }
@@ -1418,8 +1421,8 @@ function modelFile(selection) {
   return model?.file ?? model?.name;
 }
 var exporters = {
-  model: (w, _n, c) => {
-    c.model = modelFile(w.value);
+  model: (w, node, c) => {
+    c.model = modelFile(modelSelection(node, w));
   },
   refiner_model: (w, _n, c) => {
     c.refinerModel = modelFile(w.value);
@@ -1602,7 +1605,7 @@ async function importConfig(sampler) {
       if (!availableNodes.DrawThingsRefiner.length) missingNodes.push("DrawThingsRefiner");
       else await applyConfig(availableNodes.DrawThingsRefiner[0], config);
     }
-    if (requiredNodes.includes("DrawThingsControlNet")) {
+    if (Array.isArray(config.controls)) {
       const cnetNeeded = requiredNodes.filter((n) => n === "DrawThingsControlNet").length;
       if (cnetNeeded > availableNodes.DrawThingsControlNet.length)
         missingNodes.push(`${cnetNeeded - availableNodes.DrawThingsControlNet.length} x DrawThingsControlNet`);
@@ -1611,7 +1614,7 @@ async function importConfig(sampler) {
         await applyCnetConfig(cnetNode, config.controls[controlIndex++]);
       }
     }
-    if (requiredNodes.includes("DrawThingsLoRA")) {
+    if (Array.isArray(config.loras)) {
       const loraNeeded = requiredNodes.filter((n) => n === "DrawThingsLoRA").length;
       if (loraNeeded > availableNodes.DrawThingsLoRA.length)
         missingNodes.push(`${loraNeeded - availableNodes.DrawThingsLoRA.length} x DrawThingsLoRA`);
@@ -1648,7 +1651,11 @@ async function applyConfig(node, config) {
   }
 }
 async function applyCnetConfig(node, controlConfig) {
-  if (!controlConfig) return;
+  if (!controlConfig) {
+    const model = node.widgets?.find((w) => w.name === "control_name");
+    if (model) setModelValue(node, model, "(None selected)");
+    return;
+  }
   const widgets = node.widgets?.reduce(
     (acc, w) => {
       acc[w.name] = w;
@@ -1694,9 +1701,8 @@ async function applyCnetConfig(node, controlConfig) {
 async function applyLoraConfig(nodes, loraConfig) {
   for (let iNode = 0; iNode < nodes.length; iNode++) {
     const node = nodes[iNode];
-    const lastIndex = iNode * 8 + 8;
-    if (loraConfig.length > lastIndex) node.loraCount = 8;
-    else node.loraCount = 8 - (lastIndex - loraConfig.length);
+    if (node.type !== "DrawThingsLoRA") continue;
+    node.loraCount = Math.max(1, Math.min(8, loraConfig.length - iNode * 8));
     for (let iSlot = 0; iSlot < 8; iSlot++) {
       const lc = loraConfig[iSlot + iNode * 8];
       const { file, weight, mode } = getLoraSlotWidgets(node, iSlot);
@@ -3311,7 +3317,7 @@ var dtServerNodeProto = {
   },
   getModelVersion() {
     const widget = this.widgets?.find((w) => w.options?.modelType === "models");
-    const selection = widget?.value === "Not connected" ? this._lastSelectedModel?.[widget.name] : widget?.value;
+    const selection = widget && modelSelection(this, widget);
     return selection?.value?.version;
   }
 };

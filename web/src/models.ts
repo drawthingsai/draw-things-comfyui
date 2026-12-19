@@ -54,6 +54,12 @@ export function restoreModelLabel(selection: any) {
     };
 }
 
+export function modelSelection(node: DTModelNode, widget: { name: string; value?: unknown }, fallback?: string) {
+    return widget.value === "Not connected" || widget.value === "Click to retry"
+        ? (node._lastSelectedModel?.[widget.name] ?? fallback)
+        : widget.value;
+}
+
 // Run after node-specific migrations, which may replace positional widget values.
 export function restoreModelSelections(node: DTModelNode) {
     const selections = node._lastSelectedModel ?? {};
@@ -61,10 +67,7 @@ export function restoreModelSelections(node: DTModelNode) {
         const type = (widget.options as any)?.modelType;
         if (!type) continue;
         const saved = selections[widget.name];
-        const value =
-            widget.value === "Not connected" || widget.value === "Click to retry"
-                ? (saved ?? (type === "textualInversions" ? "..." : "(None selected)"))
-                : widget.value;
+        const value = modelSelection(node, widget, type === "textualInversions" ? "..." : "(None selected)");
         widget.value = restoreModelLabel(value);
         if (saved) selections[widget.name] = restoreModelLabel(saved);
     }

@@ -194,3 +194,52 @@ test("copy awaits exporters and paste restores connected settings in sampler tra
     );
     assert.deepEqual(await exportConfig(target), config);
 });
+
+test("disconnected samplers export their saved model without restoring a cleared selection", async () => {
+    const source = sampler({ model: "Not connected" });
+    source._lastSelectedModel = { model: selected("saved.ckpt") };
+    assert.equal((await exportConfig(source)).model, "saved.ckpt");
+    assert.equal(source.widgets[0].value, "Not connected");
+    source.widgets[0].value = "(None selected)";
+    assert.equal((await exportConfig(source)).model, undefined);
+});
+
+test("paste replaces explicit stacks and preserves omitted stacks", async (t) => {
+    const loras = [lora("first"), lora("second")];
+    const controls = [control("a", "v1"), control("b", "v1")];
+    const target = sampler({}, { DrawThingsLoRA: loras, DrawThingsControlNet: controls });
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const previous = globalThis.window;
+    let config = {};
+    Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { readText: async () => JSON.stringify(config) },
+    });
+    globalThis.window = { comfyAPI: { app: { app: { canvas: {} } } } } as any;
+    t.after(() => {
+        globalThis.window = previous;
+        if (original) Object.defineProperty(navigator, "clipboard", original);
+        else Reflect.deleteProperty(navigator, "clipboard");
+    });
+    t.mock.method(modelService, "selectByFile", async (_node, widget, file) => {
+        widget.value = selected(file as string);
+    });
+
+    const before = await exportConfig(target);
+    config = { controls: [{ file: "replacement" }] };
+    await importConfig(target);
+    const after = await exportConfig(target);
+    assert.deepEqual(after.loras, before.loras);
+    assert.deepEqual(
+        after.controls.map((c) => c.file),
+        ["replacement"],
+    );
+
+    config = { loras: [], controls: [] };
+    await importConfig(target);
+    assert.deepEqual(await exportConfig(target), config);
+    for (const n of loras) {
+        assert.equal(n.loraCount, 1);
+        for (const w of n.widgets.filter((w) => w.name.startsWith("lora"))) assert.equal(w.value, "(None selected)");
+    }
+});

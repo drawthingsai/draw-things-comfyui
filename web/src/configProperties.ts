@@ -1,5 +1,5 @@
 import type { IWidget, LGraphNode } from "@comfyorg/litegraph";
-import { modelService } from "./models.js";
+import { modelSelection, modelService } from "./models.js";
 import type { DTSampler } from "./types.js";
 
 export const samplers = [
@@ -523,8 +523,8 @@ export function modelFile(selection: unknown) {
 }
 
 const exporters: Record<string, ExportFunc> = {
-    model: (w, _n, c) => {
-        c.model = modelFile(w.value);
+    model: (w, node, c) => {
+        c.model = modelFile(modelSelection(node, w));
     },
     refiner_model: (w, _n, c) => {
         c.refinerModel = modelFile(w.value);

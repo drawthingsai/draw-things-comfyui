@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { expect } from "@playwright/test";
 import configs from "./data/configs";
 import { test } from "./fixtures";
-import { onlineId } from "./profileFixtures";
+import { offlineId, onlineId } from "./profileFixtures";
 
 export const workflowFolder = "./tests/workflows";
 
@@ -15,15 +15,17 @@ test.beforeEach(async ({ comfy }) => {
 
 test.describe("Sampler node", () => {
     test("Pasting DT config sets all properties to correct values (1)", async ({ comfy }) => {
-        await comfy.setClipboard(configs.samplerFlux);
+        await comfy.setClipboard({ ...configs.samplerFlux, profile_id: offlineId });
         await comfy.openWorkflow(join(workflowFolder, "node.json"));
 
-        const sampler = await comfy.getNodeRef("DrawThingsSampler");
-        await sampler?.selectContextMenuOption("Paste Draw Things config");
+        const sampler = (await comfy.getNodeRef("DrawThingsSampler"))!;
+        const selectedServer = await sampler.getWidgetValue("profile_id");
+        expect(selectedServer).toBe(onlineId);
+        await sampler.selectContextMenuOption("Paste Draw Things config");
 
         const expected = {
             settings: "All",
-            profile_id: process.env.DT_TEST_PROFILE_ID || onlineId,
+            profile_id: selectedServer,
             model: {
                 value: {
                     file: "flux_1_dev_q5p.ckpt",

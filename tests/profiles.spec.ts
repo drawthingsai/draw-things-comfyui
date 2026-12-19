@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
 import { test } from "./fixtures";
 import { localCatalog, offlineId, online, onlineId } from "./profileFixtures";
@@ -588,4 +589,125 @@ test("Manage servers waits for a pending list and counts accessible global serve
     await expect(dialog.locator("form")).toHaveCount(0);
     await page.keyboard.press("Escape");
     expect(await getProfile(page)).toEqual(["", "None"]);
+});
+
+test("editing an endpoint reconnects every sampler using the profile", async ({ page, comfy }) => {
+    const api = await setup(page, [privateServer]);
+    await page.route("**/dt_grpc/files_info", (route) =>
+        api.writes.length ? route.fallback() : route.fulfill({ status: 502 }),
+    );
+    await comfy.createNewWorkflow();
+    await comfy.updateSetting("drawthings.bridge_mode.enabled", false);
+    const first = (await comfy.getNodeRef(await createNode(page)))!;
+    const second = (await comfy.getNodeRef(await createNode(page)))!;
+    await page.evaluate((id) => {
+        app.graph.getNodeById(id).pos = [1000, 0];
+    }, second.id);
+    for (const node of [first, second]) await expect.poll(() => node.getWidgetValue("model")).toBe("Not connected");
+    await openManager(page);
+    const dialog = page.locator("dialog.dt-servers");
+    await dialog.locator(".dt-list button").first().click();
+    await dialog.getByLabel("Address").fill("new.example");
+    await dialog.getByText("Save", { exact: true }).click();
+    await expect(dialog).toBeHidden();
+    for (const node of [first, second]) {
+        await expect.poll(() => node.getWidgetValue("model")).not.toBe("Not connected");
+        expect(await node.getWidgetValue("profile_id")).toBe(onlineId);
+    }
+    expect(api.discoveries).toContain(onlineId);
+    for (const node of [first, second]) {
+        await node.centerNode();
+        expect(await node.getWidgetOptions("model")).toContain("animyo (SD)");
+    }
+});
+
+test("a delayed failure from the previous server cannot disconnect a new selection", async ({ page, comfy }) => {
+    const api = await setup(page, [privateServer, { ...shared, name: "Replacement" }]);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    const oldRequest = page.waitForRequest("**/dt_grpc/files_info");
+    await page.route("**/dt_grpc/files_info", async (route) => {
+        if (route.request().postDataJSON().profile_id !== onlineId) return route.fallback();
+        await pending;
+        await route.fulfill({ status: 502 });
+    });
+    await comfy.createNewWorkflow();
+    await comfy.updateSetting("drawthings.bridge_mode.enabled", false);
+    const sampler = (await comfy.getNodeRef(await createNode(page)))!;
+    const request = await oldRequest;
+    await sampler.selectWidgetOption("profile_id", "Replacement");
+    await expect.poll(() => api.discoveries).toContain(offlineId);
+    await sampler.selectWidgetOption("model", /animyo/);
+    release();
+    await (await request.response())!.finished();
+    await expect.poll(() => getProfile(page)).toEqual([offlineId, "Replacement"]);
+    expect(await sampler.getWidgetValue("model")).toMatchObject({ value: { file: "animyo.ckpt" } });
+    expect(await sampler.getWidgetOptions("model")).toContain("animyo (SD)");
+});
+
+test("API imports with missing and empty profiles never inherit the default", async ({ page, comfy }) => {
+    const api = await setup(page, [privateServer]);
+    await comfy.createNewWorkflow();
+    await page.evaluate(async () => {
+        await app.loadApiJson(
+            {
+                "1": { class_type: "DrawThingsSampler", inputs: { seed: 41 } },
+                "2": { class_type: "DrawThingsSampler", inputs: { seed: 42, profile_id: "" } },
+            },
+            "profiles-api.json",
+        );
+    });
+    for (const id of [1, 2]) {
+        const sampler = (await comfy.getNodeRef(id))!;
+        await expect.poll(() => sampler.getWidgetValue("model")).toBe("Not connected");
+        expect(await sampler.getWidgetValue("profile_id")).toBe("");
+        expect(await sampler.getWidgetValue("seed")).toBe(40 + id);
+    }
+    expect(api.discoveries).toEqual([]);
+    const fresh = (await comfy.getNodeRef(await createNode(page)))!;
+    await expect.poll(() => fresh.getWidgetValue("profile_id")).toBe(onlineId);
+});
+
+test("legacy primitive server links migrate without moving prompt connections", async ({ page, comfy }) => {
+    const api = await setup(page);
+    await comfy.createNewWorkflow();
+    const workflow = JSON.parse(await readFile("./tests/workflows/sd1_a.json", "utf8"));
+    const sampler = workflow.nodes.find((n) => n.type === "DrawThingsSampler");
+    // Insert the converted server before positive and negative to exercise slot remapping.
+    for (const link of workflow.links) if (link[3] === sampler.id && link[4] >= 2) link[4]++;
+    const id = ++workflow.last_node_id;
+    const link = ++workflow.last_link_id;
+    sampler.inputs.splice(2, 0, { name: "server", type: "STRING", widget: { name: "server" }, link });
+    workflow.nodes.push({
+        id,
+        type: "PrimitiveNode",
+        pos: [0, 0],
+        size: [200, 80],
+        flags: {},
+        order: 0,
+        mode: 0,
+        inputs: [],
+        outputs: [{ name: "STRING", type: "STRING", links: [link] }],
+        properties: {},
+        widgets_values: ["linked.example"],
+    });
+    workflow.links.push([link, id, 0, sampler.id, 2, "STRING"]);
+    await page.evaluate(async (wf) => await app.loadGraphData(wf), workflow);
+    expect(await getProfile(page)).toEqual(["", "None"]);
+    const exported = await page.evaluate(() => app.graphToPrompt());
+    expect(exported.output[String(sampler.id)].inputs).toMatchObject({
+        positive: ["11", 0],
+        negative: ["12", 0],
+        profile_id: "",
+    });
+    expect(JSON.stringify(exported)).not.toContain("linked.example");
+    expect(exported.workflow.links.some((l) => l[0] === link)).toBe(false);
+    const node = (await comfy.getNodeRef(sampler.id))!;
+    await node.centerNode();
+    await node.selectWidgetOption("profile_id", "Manage servers");
+    await expect(page.locator("dialog.dt-servers").getByLabel("Address")).toHaveValue("linked.example");
+    expect(api.discoveries).toEqual([]);
+    expect(api.tests).toEqual([]);
 });

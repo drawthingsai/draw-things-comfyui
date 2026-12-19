@@ -1,5 +1,5 @@
 import type { IWidget, LGraphNode } from "@comfyorg/litegraph";
-import { findServerNodes, restoreModelSelections, updateServerConnection } from "./models.js";
+import { findServerNodes, modelSelection, restoreModelSelections, updateServerConnection } from "./models.js";
 import { profileId, profiles } from "./profiles";
 import type { ComfyExtension } from "./types.js";
 import { getApp, updateProto } from "./util.js";
@@ -180,7 +180,7 @@ const dtServerNodeProto: any = {
 
     getModelVersion(this: DTServerNode) {
         const widget = this.widgets?.find((w) => (w.options as any)?.modelType === "models");
-        const selection = widget?.value === "Not connected" ? this._lastSelectedModel?.[widget.name] : widget?.value;
+        const selection = widget && modelSelection(this, widget);
         return (selection as any)?.value?.version;
     },
 };

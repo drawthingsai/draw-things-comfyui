@@ -1,4 +1,4 @@
-import type { LGraphNode } from "@comfyorg/litegraph";
+import type { IWidget, LGraphNode } from "@comfyorg/litegraph";
 import type { IBaseWidget, IWidgetOptions } from "@comfyorg/litegraph/dist/types/widgets";
 import { findPropertiesByNode, findPropertyJson } from "./configProperties.js";
 import { modelService, setModelValue } from "./models.js";
@@ -61,7 +61,7 @@ export async function importConfig(sampler: DTSampler) {
             else await applyConfig(availableNodes.DrawThingsRefiner[0], config);
         }
 
-        if (requiredNodes.includes("DrawThingsControlNet")) {
+        if (Array.isArray(config.controls)) {
             const cnetNeeded = requiredNodes.filter((n) => n === "DrawThingsControlNet").length;
             if (cnetNeeded > availableNodes.DrawThingsControlNet.length)
                 missingNodes.push(`${cnetNeeded - availableNodes.DrawThingsControlNet.length} x DrawThingsControlNet`);
@@ -71,7 +71,7 @@ export async function importConfig(sampler: DTSampler) {
             }
         }
 
-        if (requiredNodes.includes("DrawThingsLoRA")) {
+        if (Array.isArray(config.loras)) {
             const loraNeeded = requiredNodes.filter((n) => n === "DrawThingsLoRA").length;
             if (loraNeeded > availableNodes.DrawThingsLoRA.length)
                 missingNodes.push(`${loraNeeded - availableNodes.DrawThingsLoRA.length} x DrawThingsLoRA`);
@@ -111,8 +111,12 @@ async function applyConfig(node: LGraphNode, config: Record<string, unknown>) {
     }
 }
 
-async function applyCnetConfig(node: LGraphNode, controlConfig: Record<string, unknown>) {
-    if (!controlConfig) return;
+async function applyCnetConfig(node: LGraphNode, controlConfig?: Record<string, unknown>) {
+    if (!controlConfig) {
+        const model = node.widgets?.find((w) => w.name === "control_name");
+        if (model) setModelValue(node, model as IWidget, "(None selected)");
+        return;
+    }
     const widgets =
         node.widgets?.reduce(
             (acc, w) => {
@@ -175,17 +179,11 @@ async function applyCnetConfig(node: LGraphNode, controlConfig: Record<string, u
 }
 
 async function applyLoraConfig(nodes: (LGraphNode & { loraCount: number })[], loraConfig: Record<string, unknown>[]) {
-    // any exissting loras will be cleared when loading a config
-    // lora count will be set to the number of loras in config, unless the current count is higher
-    // (to preserve layouts)
     for (let iNode = 0; iNode < nodes.length; iNode++) {
         const node = nodes[iNode];
-
-        const lastIndex = iNode * 8 + 8;
-        if (loraConfig.length > lastIndex) node.loraCount = 8;
-        // 13 loras
-        // 8 - (16 - 13) = 5
-        else node.loraCount = 8 - (lastIndex - loraConfig.length);
+        if (node.type !== "DrawThingsLoRA") continue;
+        // Keep one editable slot on nodes left empty by the imported stack.
+        node.loraCount = Math.max(1, Math.min(8, loraConfig.length - iNode * 8));
 
         for (let iSlot = 0; iSlot < 8; iSlot++) {
             const lc = loraConfig[iSlot + iNode * 8];
