@@ -116,7 +116,7 @@ const announcements = [
             "• Updated workflow loading so missing values are replaced with defaults",
         ].join("\n"),
     },
-    announcement("2.0.0", {
+    announcement("2.0.0-nightly.1", {
         changes: [
             "Replaced address, port, and tls widgets with a single server widget",
             "New UI to create and manage server profiles. You can reach this through the Draw Things section in the ComfyUI settings, by selecting \"Manage servers\" in the server widget, or from the button in the node toolbar when selecting a sampler node",
