@@ -2,13 +2,14 @@ import type { ComfyApp } from "@comfyorg/comfyui-frontend-types";
 import type { ComboWidget, IWidget, LGraph, LGraphNode } from "@comfyorg/litegraph";
 import modelVersions from "../../src/modelVersions.json";
 import { type CombinedModelsResponse, combinedModelsResponseKeys } from "./modelsTypes";
+import { ProfileError, profileRequest, profiles } from "./profiles";
 import { getApi, getApp, getLiteGraph } from "./util";
 
 type ComfyWidgetConstructor = ComfyApp["widgets"][string];
 
 export interface DTModelNode extends LGraphNode {
     isDtServerNode?: boolean;
-    getServer?: () => { server: string; port: number | string; useTls: boolean };
+    getProfileId?: () => string;
     getModelVersion?: () => string | undefined;
     saveSelectedModels?: () => void;
     updateDynamicWidgets?: () => void;
@@ -53,6 +54,12 @@ export function restoreModelLabel(selection: any) {
     };
 }
 
+export function modelSelection(node: DTModelNode, widget: { name: string; value?: unknown }, fallback?: string) {
+    return widget.value === "Not connected" || widget.value === "Click to retry"
+        ? (node._lastSelectedModel?.[widget.name] ?? fallback)
+        : widget.value;
+}
+
 // Run after node-specific migrations, which may replace positional widget values.
 export function restoreModelSelections(node: DTModelNode) {
     const selections = node._lastSelectedModel ?? {};
@@ -60,10 +67,7 @@ export function restoreModelSelections(node: DTModelNode) {
         const type = (widget.options as any)?.modelType;
         if (!type) continue;
         const saved = selections[widget.name];
-        const value =
-            widget.value === "Not connected" || widget.value === "Click to retry"
-                ? (saved ?? (type === "textualInversions" ? "..." : "(None selected)"))
-                : widget.value;
+        const value = modelSelection(node, widget, type === "textualInversions" ? "..." : "(None selected)");
         widget.value = restoreModelLabel(value);
         if (saved) selections[widget.name] = restoreModelLabel(saved);
     }
@@ -148,17 +152,20 @@ function startCheck(sampler: DTModelNode) {
     return value;
 }
 
+export const connectionStatus = new WeakMap<DTModelNode, string>();
+
 // Check the live server even when a successful local or bridge catalog is cached.
 export async function updateServerConnection(node: DTModelNode): Promise<ModelInfo> {
-    const address = node.getServer?.();
-    const key = JSON.stringify(address);
+    const id = node.getProfileId?.() ?? "";
+    const key = catalogKey(id);
+    connectionStatus.delete(node);
     const request = startCheck(node);
     const graph = node.graph;
 
     // checks that this request is the freshest request started per sampler node
     const current = () =>
         getLastCheck(node) === request &&
-        JSON.stringify(node.getServer?.()) === key &&
+        catalogKey(node.getProfileId?.() ?? "") === key &&
         node.graph === graph &&
         (!graph || graph.getNodeById(node.id) === node);
 
@@ -183,17 +190,30 @@ export async function updateServerConnection(node: DTModelNode): Promise<ModelIn
     };
 
     try {
-        if (!address) throw new ConnectionError();
+        if (!profiles.get(id)) throw new ConnectionError();
 
         // get the model list
-        const models = await getModels(address.server, address.port, address.useTls);
+        const models = await getModels(id);
 
         // update nodes/widgets
         update(true);
 
         return models;
-    } catch {
+    } catch (error) {
+        if (current() && profiles.get(id)) {
+            const code = error instanceof ProfileError ? error.code : "";
+            connectionStatus.set(
+                node,
+                code === "authentication_failed"
+                    ? "Secret required"
+                    : code === "profile_unavailable"
+                      ? "Unavailable"
+                      : "Connection failed",
+            );
+            if (code === "profile_unavailable") void profiles.refresh();
+        }
         update(false);
+        if (error instanceof ProfileError && error.code === "authentication_failed") throw error;
         throw new ConnectionError();
     }
 }
@@ -206,9 +226,8 @@ class ModelService {
     }
     getCachedLocalModels(node: DTModelNode): ModelInfo[] {
         return this.context(node).servers.flatMap((server) => {
-            const address = server.getServer?.();
-            const cached =
-                address && modelInfoStore.get(JSON.stringify([address.server, String(address.port), address.useTls]));
+            const id = server.getProfileId?.();
+            const cached = id && profiles.get(id) && modelInfoStore.get(id);
             return cached ? [cached] : [];
         });
     }
@@ -218,7 +237,7 @@ class ModelService {
         if (!servers.length) {
             const root = (node.graph as any)?.rootGraph ?? getApp().graph;
             const candidates = root ? getNodesRecursive(root).filter((n) => n.isDtServerNode) : [];
-            const unique = new Map(candidates.map((n) => [JSON.stringify(n.getServer?.()), n]));
+            const unique = new Map(candidates.map((n) => [JSON.stringify(n.getProfileId?.()), n]));
             if (unique.size === 1) servers = [...unique.values()];
         }
         return { servers, versions: connected.map((n) => n.getModelVersion?.()).filter((v): v is string => !!v) };
@@ -226,7 +245,7 @@ class ModelService {
 
     contextKey(node: DTModelNode) {
         const { servers, versions } = this.context(node);
-        return JSON.stringify([settingsKey(), servers.map((n) => n.getServer?.()), versions]);
+        return JSON.stringify([settingsKey(), servers.map((n) => catalogKey(n.getProfileId?.() ?? "")), versions]);
     }
 
     async getMenuItems(node: DTModelNode, type: string, filterVersions = true) {
@@ -237,7 +256,11 @@ class ModelService {
         if (!servers.length) throw new ConnectionError();
         const responses = await Promise.allSettled(servers.map(updateServerConnection));
         const available = responses.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
-        if (!available.length) throw new ConnectionError();
+        if (!available.length) {
+            for (const result of responses)
+                if (result.status === "rejected" && result.reason instanceof ProfileError) throw result.reason;
+            throw new ConnectionError();
+        }
         // A successful check may have just restored the sampler's model/version.
         const { versions } = this.context(node);
         let catalogs: ModelInfo[];
@@ -273,6 +296,7 @@ class ModelService {
             setModelValue(node, widget, "(None selected)");
             return;
         }
+        const context = this.contextKey(node);
         const type = (widget.options as any)?.modelType;
         const find = (catalogs: ModelInfo[]) =>
             catalogs.flatMap((catalog) => catalog[type] ?? []).find((model) => model.file === file);
@@ -281,9 +305,7 @@ class ModelService {
             // Presets are independent of menu mode, availability and version filters.
             const local = await Promise.allSettled(
                 this.context(node).servers.map(async (server) => {
-                    const address = server.getServer?.();
-                    if (!address) throw new Error("Missing server address");
-                    return getModels(address.server, address.port, address.useTls);
+                    return getModels(server.getProfileId?.() ?? "");
                 }),
             );
             model = find(local.flatMap((result) => (result.status === "fulfilled" ? [result.value] : [])));
@@ -295,6 +317,7 @@ class ModelService {
                 /* Unavailable catalogs must not prevent importing a filename. */
             }
         }
+        if (context !== this.contextKey(node)) return;
         setModelValue(
             node,
             widget,
@@ -408,7 +431,7 @@ export const DtModelTypeHandler: ComfyWidgetConstructor = (comfyNode, inputName,
             }
             if (!items.length) items.push({ content: "No models available", disabled: true });
         } catch (error) {
-            if (error instanceof ConnectionError) {
+            if (error instanceof ConnectionError || error instanceof ProfileError) {
                 disconnected = true;
                 items = [
                     { content: "Not connected", disabled: true },
@@ -433,36 +456,41 @@ export const DtModelTypeHandler: ComfyWidgetConstructor = (comfyNode, inputName,
     return { widget: widget as unknown as ReturnType<ComfyWidgetConstructor>["widget"] };
 };
 
-export async function getFiles(server: string, port: number | string, useTls: boolean) {
-    const body = new FormData();
-    body.append("server", server);
-    body.append("port", String(port));
-    body.append("use_tls", String(useTls));
-    return getApi().fetchApi("/dt_grpc/files_info", { method: "POST", body });
-}
-
 const modelInfoStore = new Map<string, ModelInfo>();
 const modelInfoLoads = new Map<string, Promise<ModelInfo>>();
-export async function getModels(server: string, port: number | string, useTls: boolean): Promise<ModelInfo> {
-    if (!server || !port || useTls === undefined) throw new Error("Check server and click to retry");
-    const key = JSON.stringify([server, String(port), useTls]);
-    let load = modelInfoLoads.get(key);
-    if (!load) {
-        load = (async () => {
-            const response = await getFiles(server, port, useTls);
-            if (!response.ok) throw new Error("Couldn't connect to server. Check server and click to retry");
-            const models: ModelInfo = await response.json();
+
+function catalogKey(id: string) {
+    return JSON.stringify([id, profiles.get(id)?.revision]);
+}
+
+profiles.subscribe((changed) => {
+    for (const id of changed) {
+        modelInfoLoads.delete(id);
+        modelInfoStore.delete(id);
+    }
+});
+
+export function getModels(id: string): Promise<ModelInfo> {
+    if (!profiles.get(id)) return Promise.reject(new ConnectionError());
+    const pending = modelInfoLoads.get(id);
+    if (pending) return pending;
+
+    const load = profileRequest<ModelInfo>("files_info", "POST", { profile_id: id })
+        .then((models) => {
+            if (modelInfoLoads.get(id) !== load) throw new ConnectionError();
             testHack(models);
-            modelInfoStore.set(key, models);
+            modelInfoStore.set(id, models);
             return models;
-        })();
-        modelInfoLoads.set(key, load);
-    }
-    try {
-        return await load;
-    } finally {
-        if (modelInfoLoads.get(key) === load) modelInfoLoads.delete(key);
-    }
+        })
+        .catch((error) => {
+            if (modelInfoLoads.get(id) === load) modelInfoStore.delete(id);
+            throw error;
+        })
+        .finally(() => {
+            if (modelInfoLoads.get(id) === load) modelInfoLoads.delete(id);
+        });
+    modelInfoLoads.set(id, load);
+    return load;
 }
 
 let bridgeLoad: Promise<CombinedModelsResponse> | undefined;

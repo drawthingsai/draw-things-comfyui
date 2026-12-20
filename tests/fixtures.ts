@@ -1,8 +1,9 @@
 import "dotenv/config";
 import { test as base, expect, type Locator, type Page } from "@playwright/test";
 import fse from "fs-extra";
-import { join } from "path";
+import { basename, join } from "path";
 import { NodeRef } from "./nodeRef";
+import { mockServers, onlineId } from "./profileFixtures";
 
 if (!process.env.PLAYWRIGHT_TEST_URL) throw new Error("PLAYWRIGHT_TEST_URL is not set");
 export const DEFAULT_WORKFLOW_FOLDER = "./tests/workflows";
@@ -14,7 +15,10 @@ export class ComfyPage {
     private gotoCalled = false;
     private readonly teardownTasks: (() => Promise<void>)[] = [];
 
-    constructor(public readonly page: Page) {
+    constructor(
+        public readonly page: Page,
+        private readonly testProfile = onlineId,
+    ) {
         this.canvas = page.locator("#graph-canvas");
 
         if (!process.env.PLAYWRIGHT_TEST_URL) {
@@ -43,13 +47,15 @@ export class ComfyPage {
         await this.page.waitForFunction(() => !!window.app?.extensionManager?.setting);
         await this.canvas.waitFor({ state: "visible" });
         this.gotoCalled = true;
+        if (await this.page.getByText("Templates", { exact: true }).first().isVisible())
+            await this.page.keyboard.press("Escape");
 
         const bannerClose = this.page.locator('xpath=//*[@id="graph-canvas-container"]/div[2]/div[1]/button');
         await bannerClose.waitFor({ state: "visible", timeout: 3000 }).catch(() => {});
         if (await bannerClose.isVisible()) await bannerClose.click();
     }
 
-    async openWorkflow(workflowPath: string) {
+    async openWorkflow(workflowPath: string, selectTestServer = true) {
         if (!this.gotoCalled) {
             await this.goto();
         }
@@ -89,6 +95,17 @@ export class ComfyPage {
         await this.page.waitForTimeout(200);
         await this.page.locator("#graph-canvas").press(".");
         await this.page.waitForTimeout(500);
+        // These original fixtures deliberately retain their legacy connection fields.
+        // Explicitly select the harness profile only in tests that need a connected sampler.
+        if (selectTestServer) {
+            const id = this.testProfile;
+            await this.page.evaluate((id) => {
+                for (const node of window.app.graph.nodes.filter((n) => n.type === "DrawThingsSampler")) {
+                    const widget = node.widgets.find((w) => w.name === "profile_id");
+                    if (widget && !widget.value) widget.setValue(id, { node, canvas: window.app.canvas });
+                }
+            }, id);
+        }
     }
 
     async getNodeRef(
@@ -253,8 +270,13 @@ type ComfyFixtures = {
 };
 
 export const test = base.extend<ComfyFixtures>({
-    comfy: async ({ page }, use) => {
-        await use(new ComfyPage(page));
+    comfy: async ({ page }, use, info) => {
+        const file = basename(info.file);
+        const live = file === "gen.spec.ts" && !!process.env.RUN_GEN_TESTS;
+        if (live && !process.env.DT_TEST_PROFILE_ID)
+            throw new Error("Set DT_TEST_PROFILE_ID to an accessible profile for live generation");
+        if (file !== "profiles.spec.ts" && !live) await mockServers(page);
+        await use(new ComfyPage(page, live ? process.env.DT_TEST_PROFILE_ID : onlineId));
     },
     forEachTest: [
         async ({ comfy }, use) => {

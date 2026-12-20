@@ -3,9 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - main
-    paths:
-      - "pyproject.toml"
+      - release
 
 permissions:
   contents: read
@@ -16,7 +14,7 @@ jobs:
   publish-node:
     name: Publish Custom Node to registry
     runs-on: ubuntu-latest
-    if: ${{ github.repository_owner == 'drawthingsai' }}
+    if: ${{ github.repository_owner == 'drawthingsai' && github.ref == 'refs/heads/release' }}
     steps:
       - name: Check out code
         uses: actions/checkout@v4
@@ -31,9 +29,10 @@ jobs:
               ...context.repo,
               commit_sha: context.sha,
             });
-            const pullRequest = pullRequests.find(
-              (pr) => pr.state === 'closed' && context.ref === `refs/heads/${pr.base.ref}`,
-            );
+            // A fast-forward from main keeps the original PR's merge commit.
+            const merged = pullRequests.filter((pr) => pr.merged_at);
+            const pullRequest = merged.find((pr) => pr.base.ref === 'release')
+              ?? merged.find((pr) => pr.base.ref === 'main');
             return pullRequest?.body ?? '';
       - name: Publish Custom Node
         uses: Comfy-Org/publish-node-action@v1

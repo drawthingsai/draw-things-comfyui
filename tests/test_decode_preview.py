@@ -6,12 +6,12 @@ positive/negative channel bases and four mixed vectors. They intentionally store
 pixels rather than importing or repeating the production coefficient registry.
 """
 
-import importlib.util
-from pathlib import Path
+import importlib
 import struct
 import sys
 import types
 import unittest
+from pathlib import Path
 
 import fpzip
 import numpy as np
@@ -21,16 +21,11 @@ _PACKAGE = "_preview_test_src"
 _package = types.ModuleType(_PACKAGE)
 _package.__path__ = [str(Path(__file__).resolve().parents[1] / "src")]
 sys.modules[_PACKAGE] = _package
-_spec = importlib.util.spec_from_file_location(
-    f"{_PACKAGE}.image_handlers", Path(_package.__path__[0]) / "image_handlers.py"
-)
-_handler = importlib.util.module_from_spec(_spec)
-sys.modules[_spec.name] = _handler
-_spec.loader.exec_module(_handler)
+_handler = importlib.import_module(f"{_PACKAGE}.image_handlers")
 decode_preview = _handler.decode_preview
 
 
-def tensor_packet(values, compressed=False, **fields):
+def tensor_packet(values, compressed=False, /, **fields):
     values = np.asarray(values, dtype=np.float16)
     assert values.ndim == 4
     header = [0] * 17
@@ -184,7 +179,9 @@ class DecodePreviewTests(unittest.TestCase):
                 bytes.fromhex(rgb_hex), np.uint8
             ).reshape(-1, 3)
             for version in versions:
-                audio_rows = audio_height(1, len(vectors)) if version == "minimax_h3" else 0
+                audio_rows = (
+                    audio_height(1, len(vectors)) if version == "minimax_h3" else 0
+                )
                 data = np.zeros((1, 1 + audio_rows, len(vectors), channels), np.float16)
                 data[0, 0] = vectors
                 for compressed in (False, True):

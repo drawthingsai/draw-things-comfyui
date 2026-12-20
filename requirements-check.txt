@@ -1,0 +1,7 @@
+# Standalone Python checks, without loading ComfyUI.
+# uv pip install -r requirements-check.txt
+# ruff check && ruff format --check && basedpyright
+-r requirements.txt
+aiohttp
+basedpyright==1.40.2
+ruff==0.15.4

@@ -1,9 +1,9 @@
 import sys
 
 if sys.version_info < (3, 11):
-    from typing_extensions import TypedDict
+    from typing_extensions import NotRequired, TypedDict
 else:
-    from typing import TypedDict
+    from typing import NotRequired, TypedDict
 from torch import Tensor
 
 ModelInfo = TypedDict(
@@ -83,9 +83,6 @@ HintStack = list[HintStackItem]
 # this should match kwargs in the sampler node method
 class Config(TypedDict, total=False):
     settings: str
-    server: str
-    port: str
-    use_tls: bool
     width: int
     height: int
     seed: int
@@ -192,10 +189,17 @@ class Config(TypedDict, total=False):
     sol_attention_tau: float
 
 
-class DrawThingsLists:
-    dtserver = "localhost"
-    dtport = "7859"
+class SamplerInputs(Config):
+    unique_id: str
+    model_info: ModelInfo
+    positive: NotRequired[str]
+    negative: NotRequired[str]
+    image: NotRequired[Tensor]
+    mask: NotRequired[Tensor]
+    hints: NotRequired[HintStack]
 
+
+class DrawThingsLists:
     sampler_list = [
         "DPM++ 2M Karras",
         "Euler A",
@@ -226,10 +230,7 @@ class DrawThingsLists:
         "NvidiaGpuCompatible",
     ]
 
-    color_calibration = [
-        "Disabled",
-        "Lab"
-    ]
+    color_calibration = ["Disabled", "Lab"]
 
     control_mode = [
         "Balanced",

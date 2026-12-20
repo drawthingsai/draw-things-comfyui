@@ -1,5 +1,6 @@
 import type { IWidget, LGraphNode } from "@comfyorg/litegraph";
-import { modelService } from "./models.js";
+import { modelSelection, modelService } from "./models.js";
+import type { DTSampler } from "./types.js";
 
 export const samplers = [
     "DPM++ 2M Karras",
@@ -48,7 +49,7 @@ type _Models_C =
     | "ltx2"
     | "ltx2.3"
     | "ltx2_3";
-type _Models_D = "cosmos2.5_2b" | "ernie_image";
+type _Models_D = "cosmos2.5_2b" | "ernie_image" | "minimax_h3";
 
 export type ModelVersion = _Models_A | _Models_B | _Models_C | _Models_D | "Other";
 
@@ -62,6 +63,7 @@ const numFramesMaxMap: Partial<Record<ModelVersion, number>> = {
     ltx2: 249,
     "ltx2.3": 249,
     ltx2_3: 249,
+    minimax_h3: 362,
 };
 const numFramesDefMap: Partial<Record<ModelVersion, number>> = {
     "wan_v2.1_1.3b": 81,
@@ -71,7 +73,13 @@ const numFramesDefMap: Partial<Record<ModelVersion, number>> = {
     ltx2: 121,
     "ltx2.3": 121,
     ltx2_3: 121,
+    minimax_h3: 124,
 };
+
+function frameValue(map: Partial<Record<ModelVersion, number>>, version: string | undefined, fallback: number) {
+    const value = map[(version ?? "Other") as ModelVersion];
+    return typeof value === "number" ? value : fallback;
+}
 
 /** [ config.fbs name, comfy widget name, the node it belongs to, the property name in DT's json config] */
 // prettier-ignore
@@ -86,7 +94,7 @@ export const propertyData: [
 ][] = [
     ["start_width", "width", "DrawThingsSampler", "width", "int", 512, 128, 8192, 64, "roundTo64"],
     ["start_height", "height", "DrawThingsSampler", "height", "int", 512, 128, 8192, 64, "roundTo64"],
-    ["seed", "seed", "DrawThingsSampler", "seed", "int", -1, -1, null, 1, "modulo=4294967295"],
+    ["seed", "seed", "DrawThingsSampler", "seed", "int", -1, -1, 4294967295, 1],
     ["steps", "steps", "DrawThingsSampler", "steps", "int", 16, 1, 150, 1],
     ["guidance_scale", "cfg", "DrawThingsSampler", "guidanceScale", "float", 5, 0, 50, 0.1],
     ["strength", "strength", "DrawThingsSampler", "strength", "float", 1, 0, 1, 0.01],
@@ -137,7 +145,7 @@ export const propertyData: [
     ["clip_skip", "clip_skip", "DrawThingsSampler", "clipSkip", "int", 1, 1, 23, 1],
     ["controls", null, "DrawThingsControlNet", "controls"],
     ["loras", null, "DrawThingsLoRA", "loras"],
-    ["mask_blur", "mask_blur", "DrawThingsSampler", "maskBlur", "float", 2.5, 0, 15, 0.1],
+    ["mask_blur", "mask_blur", "DrawThingsSampler", "maskBlur", "float", 2.5, 0, 50, 0.1],
     ["face_restoration", null, null, "faceRestoration"],
     ["decode_with_attention", null, null],
     ["hires_fix_decode_with_attention", null, null],
@@ -161,11 +169,11 @@ export const propertyData: [
     ["fps_id", "fps", "DrawThingsSampler", "fps", "int", 12, 1, 30, 1],
     ["motion_bucket_id", "motion_scale", "DrawThingsSampler", "motionScale", "int", 127, 0, 255, 1],
     ["cond_aug", "guiding_frame_noise", "DrawThingsSampler", "guidingFrameNoise", "float", 0.02, 0, 1, 0.01],
-    ["start_frame_cfg", "start_frame_guidance", "DrawThingsSampler", "startFrameGuidance", "float", 1, 0, 15, 0.1],
+    ["start_frame_cfg", "start_frame_guidance", "DrawThingsSampler", "startFrameGuidance", "float", 1, 0, 25, 0.1],
 
     ["num_frames", "num_frames", "DrawThingsSampler", "numFrames", "int", numFramesDefMap, 1, numFramesMaxMap, 1],
 
-    ["mask_blur_outset", "mask_blur_outset", "DrawThingsSampler", "maskBlurOutset", "float", 0, -100, 100, 0.1],
+    ["mask_blur_outset", "mask_blur_outset", "DrawThingsSampler", "maskBlurOutset", "int", 0, -1000, 1000, 1],
     ["sharpness", "sharpness", "DrawThingsSampler", "sharpness", "float", 0, 0, 30, 0.1],
     ["shift", "shift", "DrawThingsSampler", "shift", "float", 1, 0, 16, 0.01],
     ["stage_2_steps", null, null, "stage2Steps"],
@@ -299,7 +307,7 @@ export const propertyData: [
         "teaCacheStart",
         "int",
         5,
-        0,
+        1,
         150,
         1,
         "ifTrue=teaCache",
@@ -436,14 +444,8 @@ const importers: Record<string, ImportFunc> = {
     sampler: (_k, v, w) => {
         w.value = samplers[v];
     },
-    seed: (_k, v, w, _n) => {
-        if (typeof v === "number" && v >= 0) {
-            w.value = v;
-            // Originally was setting to "fixed" if the config has a specific seed
-            // but then I realised copying a config from draw things *always* has a seed
-            // const controlWidget = n.widgets.find((w) => w.name === "control_after_generate")
-            // if (controlWidget) controlWidget.value = "fixed"
-        }
+    seed: (_k, v, w) => {
+        if (typeof v === "number") w.value = v;
     },
     hires_fix_start_width: (_k, v, w, _n, c) => {
         if (!c.hiresFix) return;
@@ -497,11 +499,11 @@ const importers: Record<string, ImportFunc> = {
         }
     },
     causal_inference: (_k, v, w, _n, _c) => {
-        if (Number.isFinite(v)) w.value = v * 4 - 3;
+        if (Number.isFinite(v) && v > 0) w.value = (v - 1) * 4 + 1;
         else w.value = 0; // Default value
     },
     causal_inference_pad: (_k, v, w, _n, _c) => {
-        if (w && typeof v === "number") w.value = v * 4;
+        w.value = Number.isFinite(v) && v > 0 ? v * 4 : 0;
     },
     // since upscaler and refiner live in different nodes, it's easier to do
     // coercion in the import function
@@ -515,35 +517,36 @@ const importers: Record<string, ImportFunc> = {
     },
 };
 
+export function modelFile(selection: unknown) {
+    const model = (selection as { value?: { file?: string; name?: string } } | null)?.value;
+    return model?.file ?? model?.name;
+}
+
 const exporters: Record<string, ExportFunc> = {
-    // start_width: {},
-    // start_height: {},
-    model: async (w, _n, c) => {
-        const val = w.value as any;
-        if (w && val?.value) c.model = val.value.file ?? val.value.name;
+    model: (w, node, c) => {
+        c.model = modelFile(modelSelection(node, w));
+    },
+    refiner_model: (w, _n, c) => {
+        c.refinerModel = modelFile(w.value);
+    },
+    upscaler: (w, _n, c) => {
+        c.upscaler = modelFile(w.value);
     },
     sampler: (w, _n, c) => {
-        if (w && typeof w.value === "string") c.sampler = samplers.indexOf(w.value);
+        if (typeof w.value === "string") c.sampler = samplers.indexOf(w.value);
     },
-    // hires_fix_start_width: {},
-    // hires_fix_start_height: {},
+    seed(this: DTProperty, w, _n, c) {
+        c.seed = this.coerce(w.value);
+    },
     seed_mode: (w, _n, c) => {
-        if (w && typeof w.value === "string") c.seed_mode = seedModes.indexOf(w.value);
+        if (typeof w.value === "string" && seedModes.includes(w.value)) c.seedMode = seedModes.indexOf(w.value);
     },
-    // decoding_tile_width: {},
-    // decoding_tile_height: {},
-    // decoding_tile_overlap: {},
-    // diffusion_tile_width: {},
-    // diffusion_tile_height: {},
-    // diffusion_tile_overlap: {},
-    // guidance_embed: (w, n, c) => {
-    // },
-    // resolution_dependent_shift: (w, n, c) => {
-    // },
-    // shift: (w, n, c) => {
-    // },
     causal_inference: (w, _n, c) => {
-        if (w && typeof w.value === "number") c.causal_inference = Math.floor((w.value + 3) / 4);
+        // The first frame forms its own group. Only complete groups of four follow it.
+        if (typeof w.value === "number") c.causalInference = w.value > 0 ? 1 + Math.floor((w.value - 1) / 4) : 0;
+    },
+    causal_inference_pad: (w, _n, c) => {
+        if (typeof w.value === "number") c.causalInferencePad = Math.floor(Math.max(0, w.value) / 4);
     },
 };
 
@@ -555,7 +558,7 @@ export class DTProperty {
     type: string | undefined;
     defaultValue: any;
     min?: number;
-    max?: number | string | Partial<Record<ModelVersion, number>>;
+    max?: number | string | null | Partial<Record<ModelVersion, number>>;
     step?: number;
     spec?: string;
     values?: any[];
@@ -600,11 +603,17 @@ export class DTProperty {
     customImport: ImportFunc | undefined = undefined;
     customExport: ExportFunc | undefined = undefined;
 
-    async import(jsonKey: string, jsonValue: any, widget: IWidget, node: LGraphNode, config: any) {
+    async import(
+        jsonKey: string,
+        jsonValue: any,
+        widget: IWidget,
+        node: LGraphNode & Partial<Pick<DTSampler, "getModelVersion">>,
+        config: any,
+    ) {
         if (!widget || !node) return;
         if (this.customImport) await this.customImport(jsonKey, jsonValue, widget, node, config);
         else {
-            widget.value = jsonValue ?? this.defaultValue;
+            widget.value = jsonValue ?? this.getDefault(node.getModelVersion?.());
         }
     }
 
@@ -615,11 +624,17 @@ export class DTProperty {
         }
     }
 
-    coerce(value: any) {
+    getDefault(version?: string) {
+        return this.python === "num_frames" ? frameValue(this.defaultValue, version, 14) : this.defaultValue;
+    }
+
+    coerce(value: any, version?: string) {
         if (this.type === "int" || this.type === "float") {
-            if (typeof value !== "number") return this.defaultValue || 0;
+            if (!Number.isFinite(value)) return this.getDefault(version) ?? 0;
+            const max =
+                this.max !== null && typeof this.max === "object" ? frameValue(this.max, version, 362) : this.max;
             if (typeof this.min === "number" && Number.isFinite(this.min) && value < this.min) return this.min;
-            if (typeof this.max === "number" && Number.isFinite(this.max) && value > this.max) return this.max;
+            if (typeof max === "number" && Number.isFinite(max) && value > max) return max;
             return this.type === "int" ? Math.round(value) : value;
         }
 
@@ -686,7 +701,7 @@ patchProp("upscaler", "getRequiredNodes", (value: any) => {
     if (value) return ["DrawThingsUpscaler"];
     return [];
 });
-patchProp("upscaler_scale_factor", "getRequiredNodes", () => []);
+patchProp("upscalerScaleFactor", "getRequiredNodes", () => []);
 
 patchProp("refinerModel", "getRequiredNodes", (value: any) => {
     if (value) return ["DrawThingsRefiner"];

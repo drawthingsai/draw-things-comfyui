@@ -7,7 +7,7 @@ export async function checkVersion() {
     // instead of doing it like this, we're going to...
     // - only consider the latest version
     // - record the version numbers that have been announced
-    // - if the latest announcement isn't in the lsit of versions, show it and record
+    // - if the latest announcement isn't in the list of versions, show it and record
     const announced = await getAnnounced();
     const latestAnnouncement = announcements[announcements.length - 1];
     if (!announced.includes(latestAnnouncement.version)) {
@@ -116,4 +116,36 @@ const announcements = [
             "• Updated workflow loading so missing values are replaced with defaults",
         ].join("\n"),
     },
+    announcement("2.0.0-nightly.1", {
+        changes: [
+            "Replaced address, port, and tls widgets with a single server widget",
+            "New UI to create and manage server profiles. You can reach this through the Draw Things section in the ComfyUI settings, by selecting \"Manage servers\" in the server widget, or from the button in the node toolbar when selecting a sampler node",
+            "Workflows will save a server profile id instead of the server address/port",
+            "Updated frame limits for MiniMax and fixed num_frames import",
+            "Fixed conflicting range for mask_blur, mask_blur_outset, start_frame_guidance and tea_cache_start",
+            "Config export now includes loras, controlnets, refiner, and upscaler config",
+            "Fixed config import/export handling of seed mode and causal inference",
+            "Fixed various config construction issues"
+        ],
+        post: "Please note: Workflows from a previous version will need to have a server profile selected before the will work!"
+    })
+
 ];
+
+type AnnouncementOptions = {
+    title?: string;
+    message?: string;
+    changes?: string[];
+    post?: string;
+};
+
+function announcement(version: string, opts: AnnouncementOptions) {
+    const changeList = opts.changes?.map(c => `• ${c}`).join("\n")
+    const message = [opts.message, changeList, opts.post].filter(Boolean).join("\n")
+
+    return {
+        version,
+        title: opts?.title ?? `Draw Things for ComfyUI ${version}`,
+        detail: message
+    }
+}

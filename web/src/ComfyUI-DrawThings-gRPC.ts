@@ -1,25 +1,30 @@
-import type { IWidget, LGraphNode } from "@comfyorg/litegraph";
-import { clipboardUnavailableMessage, importConfig } from "./configImport.js";
+import type { LGraphNode } from "@comfyorg/litegraph";
+import { copyConfig } from "./configExport.js";
+import { importConfig } from "./configImport.js";
 import { findPropertyPython } from "./configProperties.js";
 import { DtButtonsTypeHandler } from "./lora.js";
 import { DtModelTypeHandler } from "./models.js";
+import { prepareSampler, removeServerLinks, scrubSampler } from "./profileMigration";
+import { profileWidget, serverSettingsControl } from "./profileWidget";
 import type { ComfyExtension, DTSampler } from "./types.js";
 import { checkVersion } from "./upgrade.js";
 import { getApi, getApp, plainWidgetValues, setCallback, updateProto } from "./util.js";
 
-export const nodePackVersion = "1.15.3";
+export const nodePackVersion = "2.0.0";
 
 const extension: ComfyExtension = {
     name: "core",
 
     getCustomWidgets() {
         return {
+            DT_PROFILE: profileWidget,
             DT_MODEL: DtModelTypeHandler,
             DT_BUTTONS: DtButtonsTypeHandler,
         };
     },
 
     beforeConfigureGraph(graph) {
+        removeServerLinks(graph);
         for (const node of graph.nodes) {
             if (node.type === "DrawThingsPositive" || node.type === "DrawThingsNegative") {
                 node.type = "DrawThingsPrompt";
@@ -32,6 +37,14 @@ const extension: ComfyExtension = {
 
     async beforeRegisterNodeDef(nodeType, _nodeData, _app) {
         if ("comfyClass" in nodeType && nodeType.comfyClass === "DrawThingsSampler") {
+            const input = (_nodeData as any).input?.required?.profile_id;
+            if (input) Object.assign(input[1], { widgetType: "DT_PROFILE", display_name: "server" });
+            const proto = nodeType.prototype;
+            const configure = proto.configure;
+            proto.configure = function (data: any) {
+                prepareSampler(this as unknown as LGraphNode, data);
+                return configure.call(this, data);
+            };
             updateProto(nodeType, samplerProto);
         }
     },
@@ -51,6 +64,14 @@ const extension: ComfyExtension = {
 
     settings: [
         {
+            id: "drawthings.servers.manage",
+            name: "Server profiles",
+            category: ["Draw Things", "Servers", "Manage"],
+            sortOrder: 3,
+            defaultValue: null,
+            type: serverSettingsControl,
+        },
+        {
             id: "drawthings.node.show_preview",
             type: "boolean",
             name: "Show preview image while generating",
@@ -68,7 +89,7 @@ const extension: ComfyExtension = {
             category: ["Draw Things", "Nodes", "Z Error handling"],
             tooltip:
                 "This is a workaround to allow batch execution to continue even if a request fails." +
-                "\nNot recommended for most uses cases, since errors will be silently ignored an caching will be disabled.",
+                "\nNot recommended for most uses cases, since errors will be replaced with blank images. Failed requests will be retried on the next run.",
             onChange: async (value) => {
                 await syncSettings({ blank_on_error: value as boolean });
             },
@@ -100,6 +121,7 @@ export const samplerProto: Partial<DTSampler> = {
         const ser = serialised as Record<string, unknown>;
         ser.nodePackVersion = nodePackVersion;
         ser.widget_values_keyed = plainWidgetValues(this);
+        scrubSampler(ser);
     },
 
     onConfigure(this: DTSampler & LGraphNode, serialised) {
@@ -119,12 +141,13 @@ export const samplerProto: Partial<DTSampler> = {
             const serialisedWidgets = new Set(Object.keys(serialised.widget_values_keyed));
             const difference = new Set([...allWidgets].filter((item) => !serialisedWidgets.has(item)));
 
+            const version = this.getModelVersion?.();
             for (const prop of difference) {
                 const propDef = findPropertyPython(prop);
                 if (!propDef) continue;
                 const widget = this.widgets?.find((w) => w.name === prop);
                 if (!widget) continue;
-                widget.value = propDef.defaultValue;
+                widget.value = propDef.getDefault(version);
             }
         }
 
@@ -134,7 +157,7 @@ export const samplerProto: Partial<DTSampler> = {
     },
 
     coerceWidgetValues() {
-        // check each widget value
+        const version = this.getModelVersion?.();
         const corrections = [] as {
             name: string;
             value: unknown;
@@ -145,7 +168,7 @@ export const samplerProto: Partial<DTSampler> = {
             if (!prop) {
                 continue;
             }
-            const coerced = prop.coerce(w.value);
+            const coerced = prop.coerce(w.value, version);
             if (coerced !== w.value) {
                 corrections.push({ name: w.name, value: w.value, coerced });
                 w.value = coerced;
@@ -192,6 +215,9 @@ export const samplerProto: Partial<DTSampler> = {
             lora = lora.getInputNode(lora.findInputSlot("lora_stack"));
         }
 
+        // We walked from the sampler upstream. Both paste and copy use execution order.
+        inputs.DrawThingsControlNet.reverse();
+        inputs.DrawThingsLoRA.reverse();
         return inputs;
     },
 
@@ -213,23 +239,9 @@ export const samplerProto: Partial<DTSampler> = {
         options.push({
             content: "Copy Draw Things config",
             callback: () => {
-                const config: Record<string, unknown> = {};
-                for (const w of this.widgets ?? []) {
-                    const prop = findPropertyPython(w.name);
-                    if (!prop) continue;
-                    prop.export(w as IWidget, this, config);
-                }
-                config.loras = [];
-                config.control = [];
-                const text = JSON.stringify(config);
-                const clipboard = navigator.clipboard;
-                if (clipboard) {
-                    clipboard.writeText(text).catch(() => {
-                        window.prompt(`${clipboardUnavailableMessage}\n\nOr just copy out of this box:`, text);
-                    });
-                } else {
-                    window.prompt(`${clipboardUnavailableMessage}\n\nOr just copy out of this box:`, text);
-                }
+                void copyConfig(this as LGraphNode & Pick<DTSampler, "getConfigInputNodes">).catch((error) => {
+                    alert(`Failed to copy Draw Things config\n\n${error}`);
+                });
             },
         });
         options.push(null);

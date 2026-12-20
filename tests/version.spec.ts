@@ -11,9 +11,14 @@ test("load workflow from previous version", async ({ comfy }) => {
     await comfy.goto();
     await comfy.openWorkflow(join(workflowFolder, "old_version.json"));
 
-    // assert toast appears
-    const toastLoc = comfy.getToast("The Draw Things Sampler node contained invalid values - they have been corrected");
-    await expect(toastLoc).toContainText("Draw Things gRPC");
+    // Correct positional migration should not require a corrective toast.
+    const sampler = await comfy.getNodeRef("DrawThingsSampler");
+    expect(await sampler?.getAllWidgetValues()).toMatchObject({
+        width: 512,
+        height: 512,
+        seed: 1,
+        sampler_name: "Euler A",
+    });
 
     // check properties
     const node = (await comfy.getNodeRef("DrawThingsSampler"))!;
@@ -57,18 +62,23 @@ test("sampler widgets serialization", async ({ comfy }) => {
     await node.setWidgetValue("height", 768);
 
     const workflow = await comfy.exportWorkflow();
-    console.warn(workflow);
-    expect(workflow).toMatchObject({});
-
-    // export workflow
-
-    // assert workflow file has widget values by key
-
-    // scramble the values in the array in the workflow file
-
-    // load the workflow
-
-    // assert values were loaded by key
+    const saved = workflow.nodes.find((n) => n.type === "DrawThingsSampler");
+    expect(saved.widget_values_keyed).toMatchObject({
+        sampler_name: "TCD",
+        stochastic_sampling_gamma: 0.5,
+        width: 1024,
+        height: 768,
+    });
+    expect(saved.widgets_values[1]).toBe(saved.widget_values_keyed.profile_id);
+    saved.widgets_values = [];
+    await comfy.page.evaluate(async (data) => await window.app.loadGraphData(data), workflow);
+    expect(await (await comfy.getNodeRef("DrawThingsSampler"))?.getAllWidgetValues()).toMatchObject({
+        sampler_name: "TCD",
+        stochastic_sampling_gamma: 0.5,
+        width: 1024,
+        height: 768,
+        profile_id: saved.widget_values_keyed.profile_id,
+    });
 });
 
 test("updates notes", async ({ comfy, page }) => {

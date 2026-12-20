@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { expect } from "@playwright/test";
 import configs from "./data/configs";
 import { test } from "./fixtures";
+import { offlineId, onlineId } from "./profileFixtures";
 
 export const workflowFolder = "./tests/workflows";
 
@@ -14,17 +15,17 @@ test.beforeEach(async ({ comfy }) => {
 
 test.describe("Sampler node", () => {
     test("Pasting DT config sets all properties to correct values (1)", async ({ comfy }) => {
-        await comfy.setClipboard(configs.samplerFlux);
+        await comfy.setClipboard({ ...configs.samplerFlux, profile_id: offlineId });
         await comfy.openWorkflow(join(workflowFolder, "node.json"));
 
-        const sampler = await comfy.getNodeRef("DrawThingsSampler");
-        await sampler?.selectContextMenuOption("Paste Draw Things config");
+        const sampler = (await comfy.getNodeRef("DrawThingsSampler"))!;
+        const selectedServer = await sampler.getWidgetValue("profile_id");
+        expect(selectedServer).toBe(onlineId);
+        await sampler.selectContextMenuOption("Paste Draw Things config");
 
         const expected = {
             settings: "All",
-            server: "localhost",
-            port: "7859",
-            use_tls: true,
+            profile_id: selectedServer,
             model: {
                 value: {
                     file: "flux_1_dev_q5p.ckpt",
@@ -151,9 +152,7 @@ test.describe("Sampler node", () => {
 
         const expected = {
             settings: "All",
-            server: "localhost",
-            port: "7859",
-            use_tls: true,
+            profile_id: process.env.DT_TEST_PROFILE_ID || onlineId,
             model: {
                 value: {
                     file: "flux_1_dev_q5p.ckpt",
@@ -396,9 +395,8 @@ test.describe("Lora", () => {
 
         // load the config with both lora nodes connected, assert no message
         await sampler?.selectContextMenuOption("Paste Draw Things config");
-        const firstLora = await comfy.getNodeRef(25);
         await expect
-            .poll(() => firstLora!.getAllWidgetValues())
+            .poll(() => secondLora!.getAllWidgetValues())
             .toMatchObject({
                 lora_4: { value: { file: configs.lora12.loras[11].file } },
                 weight_4: configs.lora12.loras[11].weight,
@@ -444,7 +442,7 @@ test.describe("Lora", () => {
         const modelB = { value: { file: "dmd2_sdxl_4_step_lora_f16.ckpt" } };
 
         await expect
-            .poll(() => secondLora!.getAllWidgetValues())
+            .poll(() => firstLora!.getAllWidgetValues())
             .toMatchObject({
                 lora: modelA,
                 weight: 0.1,
@@ -473,7 +471,7 @@ test.describe("Lora", () => {
             });
 
         await expect
-            .poll(() => firstLora!.getAllWidgetValues())
+            .poll(() => secondLora!.getAllWidgetValues())
             .toMatchObject({
                 lora: modelA,
                 weight: 0.9,
@@ -635,9 +633,8 @@ test.describe("Controlnet", () => {
 
         // load the config with both cnet nodes connected, assert no message
         await sampler?.selectContextMenuOption("Paste Draw Things config");
-        const firstCnet = await comfy.getNodeRef(29);
         await expect
-            .poll(() => firstCnet!.getAllWidgetValues())
+            .poll(() => secondCnet!.getAllWidgetValues())
             .toMatchObject({
                 control_name: { value: { file: configs.cnet2.controls[1].file } },
                 control_weight: configs.cnet2.controls[1].weight,
@@ -684,7 +681,7 @@ test.describe("Controlnet", () => {
         await expect(toast).toContainText("1 x DrawThingsControlNet");
 
         await expect
-            .poll(() => firstCnet!.getAllWidgetValues())
+            .poll(() => secondCnet!.getAllWidgetValues())
             .toMatchObject({
                 control_name: {
                     value: {
@@ -699,7 +696,7 @@ test.describe("Controlnet", () => {
             });
 
         await expect
-            .poll(() => secondCnet!.getAllWidgetValues())
+            .poll(() => firstCnet!.getAllWidgetValues())
             .toMatchObject({
                 control_name: {
                     value: { file: "controlnet_depth_sdxl_v1.0_mid_f16.ckpt" },

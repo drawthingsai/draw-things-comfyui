@@ -31,12 +31,26 @@ const catalog = (models: any[]) => ({
     upscalers: models,
 });
 const response = (value: any) => ({ ok: true, json: async () => value });
-function sampler(id = 1, port = 7859, version: string | undefined = "v1"): any {
+const { profiles } = await import("../../web/src/profiles");
+const ref = (number: number) => `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
+fetchApi = async () =>
+    response({
+        profiles: Array.from({ length: 150 }, (_, i) => ({
+            id: ref(7850 + i),
+            revision: "one",
+            server: "localhost",
+            port: 7859,
+            use_tls: true,
+        })),
+        default_profile: null,
+    });
+await profiles.refresh();
+function sampler(id = 1, number = 7859, version: string | undefined = "v1"): any {
     return {
         id,
         graph,
         isDtServerNode: true,
-        getServer: () => ({ server: "localhost", port, useTls: false }),
+        getProfileId: () => ref(number),
         getModelVersion: () => version,
     };
 }
@@ -137,7 +151,7 @@ test("menu query sorts copies and unions downstream versions without dropping me
     );
 });
 
-test("coalesces local requests, rejects failures, retains success and retries next query", async () => {
+test("coalesces local requests, rejects failures, evicts stale success and retries next query", async () => {
     const node = sampler(1, 7861);
     reset([node]);
     let requests = 0;
@@ -152,7 +166,7 @@ test("coalesces local requests, rejects failures, retains success and retries ne
         throw new Error("offline");
     };
     await assert.rejects(modelService.getMenuItems(node, "models"), /Couldn't connect/);
-    assert.equal(modelService.getCachedModels(node)[0].models[0].name, "Saved");
+    assert.deepEqual(modelService.getCachedModels(node), []);
     fetchApi = async () => response(catalog([model("Retried")]));
     assert.equal((await modelService.getMenuItems(node, "models"))[0].value.name, "Retried");
 });
@@ -178,7 +192,7 @@ test("traversal follows all outputs and protects cycles and shared paths", () =>
 
 test("offline imports preserve unknown filenames for every model widget and retry catalogs", async () => {
     const { node, widget } = widgetNode();
-    node.getServer = () => ({ server: "offline", port: 7999, useTls: true });
+    node.getProfileId = () => ref(7999);
     const requests: string[] = [];
     fetchApi = async (path) => {
         requests.push(path);
@@ -266,7 +280,7 @@ test("bridge checks the server, coalesces and respects community and uncurated s
 
 test("imports search every metadata source regardless of bridge visibility or availability", async () => {
     const { node, widget } = widgetNode();
-    node.getServer = () => ({ server: "empty", port: 7998, useTls: true });
+    node.getProfileId = () => ref(7998);
     fetchApi = async (path) => {
         assert.equal(path, "/dt_grpc/files_info");
         return response(catalog([]));
@@ -299,7 +313,7 @@ test("imports search every metadata source regardless of bridge visibility or av
 
 test("imports use local metadata for every widget even in bridge mode", async () => {
     const { node, widget } = widgetNode();
-    node.getServer = () => ({ server: "local-import", port: 7997, useTls: true });
+    node.getProfileId = () => ref(7997);
     settings.set("drawthings.bridge_mode.enabled", true);
     const local = model("Community", "v2", { localMetadata: 123 });
     let requests = 0;
@@ -390,7 +404,8 @@ function widgetNode(prompt = false) {
 test("click menus leave static options and selected wrapper unchanged until setValue notifies", async () => {
     const { node, widget } = widgetNode();
     const full = model("Alpha", "v1", { modifier: "inpaint", default_scale: 12, text_encoder: "clip.ckpt" });
-    const original = (widget.value = getMenuItem(full));
+    const original = getMenuItem(full);
+    widget.value = original;
     const options = widget.options.values;
     let notified = 0;
     node.onWidgetChanged = () => notified++;
@@ -510,7 +525,7 @@ test("multi-server union remains available when one downstream server is offline
     reset([a, b, node]);
     graph.getLink = (id: number) => ({ target_id: id });
     fetchApi = async (_path, options) => {
-        if (options.body.get("port") === "7881") throw new Error("offline");
+        if (JSON.parse(options.body).profile_id === ref(7881)) throw new Error("offline");
         return response(catalog([model("Available", "v1")]));
     };
     assert.equal((await modelService.getMenuItems(node, "loras"))[0].value.name, "Available");
@@ -666,7 +681,7 @@ test("version matches sort before unrestricted models even when their names sort
 
 test("model imports reuse a loaded catalog and refresh when a file is missing", async () => {
     const { node, widget } = widgetNode();
-    node.getServer = () => ({ server: "localhost", port: 7900, useTls: false });
+    node.getProfileId = () => ref(7900);
     let requests = 0;
     const first = model("First"),
         second = model("Second");
@@ -866,7 +881,8 @@ test("textual inversion stepping does nothing and both arrow regions open menus"
 
 test("arrow lookups keep selections on failures and ignore stale responses", async () => {
     const { node, widget } = widgetNode();
-    const original = (widget.value = getMenuItem(model("Saved")));
+    const original = getMenuItem(model("Saved"));
+    widget.value = original;
     const options = { e: {}, node, canvas: {} };
     fetchApi = async () => {
         throw new Error("offline");
@@ -897,29 +913,25 @@ async function useSamplerPrototype(node: any) {
     delete node.getModelVersion;
 }
 
-test("sampler watches every server parameter and restores the saved model after reconnecting", async () => {
+test("sampler watches profile changes and restores the saved model after reconnecting", async () => {
     const { node, widget } = widgetNode();
     await useSamplerPrototype(node);
-    delete node.getServer;
-    node.widgets.push(
-        { name: "server", value: "localhost" },
-        { name: "port", value: 7910 },
-        { name: "use_tls", value: false },
-    );
-    const original = (widget.value = getMenuItem(model("Saved", "flux1", { custom: { keep: true } })));
+    delete node.getProfileId;
+    node.widgets.push({ name: "profile_id", value: ref(7910) });
+    const original = getMenuItem(model("Saved", "flux1", { custom: { keep: true } }));
+    widget.value = original;
     let requests = 0;
     fetchApi = async (_path, options) => {
         requests++;
-        const body = options.body;
-        return body.get("server") === "localhost" && body.get("port") === "7910" && body.get("use_tls") === "false"
-            ? response(catalog([]))
-            : { ok: false };
+        const body = JSON.parse(options.body);
+        assert.deepEqual(Object.keys(body), ["profile_id"]);
+        return body.profile_id === ref(7910) ? response(catalog([])) : { ok: false };
     };
     const settle = () => new Promise((resolve) => setImmediate(resolve));
     for (const [name, invalid] of [
-        ["server", "offline"],
-        ["port", 1],
-        ["use_tls", true],
+        ["profile_id", ref(7911)],
+        ["profile_id", ""],
+        ["profile_id", ref(9999)],
     ] as const) {
         const param = node.widgets.find((w: any) => w.name === name);
         const valid = param.value;
@@ -965,7 +977,8 @@ test("every model menu blocks cached bridge models offline without changing othe
     for (const type of ["models", "loras", "controlNets", "upscalers", "textualInversions"]) {
         const { node: server } = widgetNode();
         await useSamplerPrototype(server);
-        const original = (server.widgets[0].value = getMenuItem(model("Sampler saved")));
+        const original = getMenuItem(model("Sampler saved"));
+        server.widgets[0].value = original;
         const child: any = { ...server, id: 2, isDtServerNode: false, widgets: [], outputs: [{ links: [1] }] };
         child.addWidget = (_type: string, name: string, value: any, callback: any, options: any) => {
             const widget = new ComboWidget({ type: "combo", name, value, callback, options, y: 0 }, child);
@@ -975,7 +988,8 @@ test("every model menu blocks cached bridge models offline without changing othe
         graph.nodes.push(child);
         graph.getLink = () => ({ target_id: 1 });
         const widget: any = DtModelTypeHandler(child, type, ["DT_MODEL", { model_type: type }], app).widget;
-        const selected = (widget.value = type === "textualInversions" ? "..." : getMenuItem(model("Child saved")));
+        const selected = type === "textualInversions" ? "..." : getMenuItem(model("Child saved"));
+        widget.value = selected;
         settings.set("drawthings.bridge_mode.enabled", true);
         fetchApi = async () => {
             throw new Error("offline");
@@ -1001,16 +1015,17 @@ test("every model menu blocks cached bridge models offline without changing othe
 test("late server checks cannot overwrite a newer connection state", async () => {
     const { node, widget } = widgetNode();
     await useSamplerPrototype(node);
-    const original = (widget.value = getMenuItem(model("Saved")));
-    let tls = false;
-    node.getServer = () => ({ server: "race", port: 7911, useTls: tls });
+    const original = getMenuItem(model("Saved"));
+    widget.value = original;
+    let newSelection = false;
+    node.getProfileId = () => ref(newSelection ? 7912 : 7911);
     let finish: (value: any) => void;
     fetchApi = () =>
         new Promise((resolve) => {
             finish = resolve;
         });
     const old = updateServerConnection(node);
-    tls = true;
+    newSelection = true;
     fetchApi = async () => ({ ok: false });
     await assert.rejects(updateServerConnection(node));
     assert.equal(widget.value, "Not connected");
@@ -1021,4 +1036,64 @@ test("late server checks cannot overwrite a newer connection state", async () =>
     fetchApi = async () => response(catalog([]));
     await updateServerConnection(node);
     assert.equal(widget.value.value.file, original.value.file);
+});
+
+test("sampler restores numeric frame defaults and applies limits for the saved model", async () => {
+    const hooks = registerHooks({
+        resolve(specifier, context, nextResolve) {
+            return specifier === "../../scripts/app.js"
+                ? { url: "data:text/javascript,export const app = window.comfyAPI.app.app;", shortCircuit: true }
+                : nextResolve(specifier, context);
+        },
+    });
+    const { samplerProto } = await import("../../web/src/ComfyUI-DrawThings-gRPC").finally(() => hooks.deregister());
+    const frames = { name: "num_frames", value: 14 };
+    const node: any = { widgets: [{ name: "model", options: { modelType: "models" } }, frames] };
+    await useSamplerPrototype(node);
+    Object.assign(node, samplerProto);
+    const previous = app.extensionManager.toast;
+    app.extensionManager.toast = { add() {} };
+    try {
+        for (const [version, expected, max] of [
+            ["minimax_h3", 124, 362],
+            ["ltx2_3", 121, 249],
+            ["svd_i2v", 14, 25],
+            ["unknown", 14, 362],
+        ] as const) {
+            const selection = getMenuItem(model("Saved", version));
+            node.onConfigure({ widget_values_keyed: { model: selection } });
+            assert.equal(frames.value, expected);
+            node.onConfigure({ widget_values_keyed: { model: selection, num_frames: max } });
+            assert.equal(frames.value, max);
+            frames.value = max + 1;
+            node.onConfigure({});
+            assert.equal(frames.value, max);
+        }
+    } finally {
+        app.extensionManager.toast = previous;
+    }
+});
+
+test("sampler property limits preserve valid workflow values", async () => {
+    const { findPropertyPython } = await import("../../web/src/configProperties");
+    const steps = findPropertyPython("steps")!;
+    for (const [name, min, max] of [
+        ["start_frame_guidance", 0, 25],
+        ["mask_blur", 0, 50],
+        ["mask_blur_outset", -1000, 1000],
+        ["tea_cache_start", steps.min!, steps.max as number],
+    ] as const) {
+        const prop = findPropertyPython(name)!;
+        assert.equal(prop.coerce(min), min);
+        assert.equal(prop.coerce(max), max);
+        assert.equal(prop.coerce(min - 1), min);
+        assert.equal(prop.coerce(max + 1), max);
+    }
+});
+
+test("a null maximum skips model frame limits", async () => {
+    const { DTProperty } = await import("../../web/src/configProperties");
+    const prop = new DTProperty("value", "value", null, "value", "int", 0, 0, null, 1);
+    assert.equal(prop.coerce(22222, "flux1"), 22222);
+    assert.equal(prop.coerce(22222), 22222);
 });

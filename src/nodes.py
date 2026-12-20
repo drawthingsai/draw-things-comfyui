@@ -1,18 +1,43 @@
 #!../../.venv python3
 
 import asyncio
-import json
 import os
 import sys
+from functools import lru_cache
+from typing import cast
+from uuid import uuid4
 
-import grpc
-from torchvision.transforms import v2
+from torch import Tensor
 
 from .. import cancel_request, settings
-from .data_types import *
+from .data_types import (
+    ControlNetInfo,
+    ControlStack,
+    ControlStackItem,
+    DrawThingsLists,
+    HintStack,
+    HintStackItem,
+    LoRAInfo,
+    LoraStack,
+    LoraStackItem,
+    SamplerInputs,
+)
 from .draw_things import dt_sampler, get_files
+from .profiles import Connection, ProfileError, profiles
+from .prompt_identity import LEGACY_FIELDS, execution_identity
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "comfy"))
+
+
+class _CacheToken:
+    def __init__(self):
+        self.value = str(uuid4())
+
+
+@lru_cache(maxsize=1024)
+def _cache_token(user: str, profile_id: str, node_id: str) -> _CacheToken:
+    # Eviction simply causes a cache miss. No identities enter PNG metadata.
+    return _CacheToken()
 
 
 class DrawThingsSampler:
@@ -26,48 +51,28 @@ class DrawThingsSampler:
         cancels are treated as cancellation, not node failure.
         """
         try:
-            import comfy.model_management as model_management
+            import comfy.model_management as model_management  # pyright: ignore[reportMissingModuleSource]
 
             raise model_management.InterruptProcessingException()
-        except ImportError:
-            raise asyncio.CancelledError("Generation canceled by user.")
-
-    @staticmethod
-    def _fingerprint_value(value):
-        if value is None or isinstance(value, (bool, int, float, str)):
-            return value
-        if isinstance(value, dict):
-            return tuple(
-                sorted(
-                    (k, DrawThingsSampler._fingerprint_value(v))
-                    for k, v in value.items()
-                )
-            )
-        if isinstance(value, (list, tuple)):
-            return tuple(DrawThingsSampler._fingerprint_value(v) for v in value)
-        # Handle tensors without embedding full contents in cache key.
-        if hasattr(value, "shape") and hasattr(value, "dtype"):
-            return ("tensor", tuple(value.shape), str(value.dtype))
-        return repr(value)
+        except ImportError as e:
+            raise asyncio.CancelledError("Generation canceled by user.") from e
 
     @classmethod
     def INPUT_TYPES(cls):
+        # fmt: off
         return {
-            # fmt: off
             "required": {
                 "settings": (["Basic", "Advanced", "All"], { "default": "Basic" }),
-                "server": ("STRING", { "multiline": False, "default": DrawThingsLists.dtserver, "tooltip": "The IP address of the Draw Things gRPC Server." },),
-                "port": ("STRING", { "multiline": False, "default": DrawThingsLists.dtport, "tooltip": "The port that the Draw Things gRPC Server is listening on." },),
-                "use_tls": ("BOOLEAN", { "default": True }),
+                "profile_id": ("STRING", {"multiline": False, "default": "", "tooltip": "Select a saved Draw Things server profile."}),
                 "model": ("DT_MODEL", { "model_type": "models", "tooltip": "The model used for denoising the input latent." },),
                 "strength": ("FLOAT", { "default": 1.00, "min": 0.00, "max": 1.00, "step": 0.01, "tooltip": "When generating from an image, a high value allows more artistic freedom from the original. 1.0 means no influence from the existing image (a.k.a. text to image)." },),
-                "seed": ("INT", { "default": 0, "min": -1, "max": 4294967295, "control_after_generate": True, "tooltip": "The random seed used for creating the noise." },),
+                "seed": ("INT", { "default": 0, "min": -1, "max": 4294967295, "control_after_generate": True, "tooltip": "The seed used for creating the noise. Use -1 for a random seed." },),
                 "seed_mode": (DrawThingsLists.seed_mode, { "default": "ScaleAlike" }),
                 "width": ("INT", { "default": 512, "min": 128, "max": 8192, "step": 64}),
                 "height": ("INT", { "default": 512, "min": 128, "max": 8192, "step": 64},),
                 # upscaler
                 "steps": ("INT", { "default": 20, "min": 1, "max": 150, "tooltip": "The number of steps used in the denoising process." },),
-                "num_frames": ("INT", { "default": 14, "min": 1, "max": 257, "step": 1, "tooltip": "The total number of frames to be generated. This value will be rounded up to the next valid value for the selected model."}),
+                "num_frames": ("INT", { "default": 14, "min": 1, "max": 362, "step": 1, "tooltip": "The total number of frames to be generated. This value will be rounded up to the next valid value for the selected model."}),
                 "cfg": ("FLOAT", { "default": 4.5, "min": 0.0, "max": 50.0, "step": 0.1, "round": 0.01, "tooltip": "The Classifier-Free Guidance scale balances creativity and adherence to the prompt. Higher values result in images more closely matching the prompt however too high values will negatively impact quality." },),
                 "cfg_zero_star": ("BOOLEAN", { "default": False }),
                 "cfg_zero_star_init_steps": ("INT", { "default": 0, "min": 0, "max": 50, "step": 1}),
@@ -91,7 +96,7 @@ class DrawThingsSampler:
                 "clip_skip": ("INT", { "default": 1, "min": 1, "max": 23, "step": 1}),
                 "sharpness": ("FLOAT", { "default": 0.6,"min": 0.0,"max": 30.0,"step": 0.1,"round": 0.1 }),
                 "mask_blur": ("FLOAT", { "default": 1.5, "min": 0.0, "max": 50.0, "step": 0.1, "round": 0.1 },),
-                "mask_blur_outset": ("INT", { "default": 0, "min": -100, "max": 1000, "step": 1},),
+                "mask_blur_outset": ("INT", { "default": 0, "min": -1000, "max": 1000, "step": 1},),
                 "preserve_original": ("BOOLEAN", { "default": True}),
                 # face_restoration
                 "high_res_fix": ("BOOLEAN", { "default": False}),
@@ -110,7 +115,7 @@ class DrawThingsSampler:
                 "sol_attention_start": ("INT", { "default": 2, "min": 0, "max": 150, "step": 1},),
                 "sol_attention_tau": ("FLOAT", { "default": 0.5, "min": 0.0, "max": 4.0, "step": 0.05},),
                 "tea_cache": ("BOOLEAN", { "default": False}),
-                "tea_cache_start": ("INT", { "default": 5, "min": 0, "max": 1000, "step": 1},),
+                "tea_cache_start": ("INT", { "default": 5, "min": 1, "max": 150, "step": 1},),
                 "tea_cache_end": ("INT", { "default": 2, "min": -151, "max": 150, "step": 1, "tooltip": "A positive value corresponds to last step tea_cache should be appplied. Use a negative value to specify steps from the end+1. IE: -1 is the last step, -2 is the second to last step, and so on."},),
                 "tea_cache_threshold": ("FLOAT", { "default": 0.2, "min": 0, "max": 1, "step": 0.01, "round": 0.01},),
                 "tea_cache_max_skip_steps": ("INT", { "default": 3, "min": 1, "max": 50, "step": 1},),
@@ -140,6 +145,8 @@ class DrawThingsSampler:
             },
             "hidden": {
                 "unique_id": "UNIQUE_ID",
+                "dt_prompt": "PROMPT",
+                "dt_cache": ("DT_CACHE",),
                 "scale_factor": ("INT", { "default": 1, "min": 1, "max": 4, "step": 1}),
                 "batch_count": ("INT", { "default": 1, "min": 1, "max": 100, "step": 1}),
             },
@@ -164,19 +171,58 @@ class DrawThingsSampler:
     CATEGORY = "DrawThings"
 
     @classmethod
-    def IS_CHANGED(cls, **kwargs):
-        # When blank-on-error is enabled, force re-execution so a fallback image
-        # from a previous failed run is never reused from cache.
-        if hasattr(settings, "blank_on_error") and settings.blank_on_error:
-            return float("nan")
-        # Otherwise, cache based on current input fingerprint.
-        return cls._fingerprint_value(kwargs)
-
-    async def sample(self, **kwargs):
+    def IS_CHANGED(
+        cls, profile_id="", dt_cache=None, unique_id="", seed=None, **kwargs
+    ):
+        # ComfyUI already fingerprints ordinary inputs and upstream nodes.
+        if seed == -1 or not profile_id:
+            return str(uuid4())
         try:
-            return await self._sample_impl(**kwargs)
+            user = execution_identity(dt_cache)
+            revision = profiles.revision(user, profile_id)
+        except (PermissionError, ProfileError):
+            # Force execution so sample reports the authorization error.
+            return str(uuid4())
+        return f"{_cache_token(user, profile_id, unique_id).value}:{revision}"
+
+    @classmethod
+    def VALIDATE_INPUTS(cls, profile_id=None):
+        if profile_id == "":
+            return "Select a Draw Things server profile. Legacy server settings must be migrated."
+        return True
+
+    async def sample(self, profile_id="", dt_prompt=None, **kwargs):
+        user = execution_identity(dt_prompt)
+        if not profile_id:
+            raise ValueError(
+                "Select a Draw Things server profile. Legacy server settings must be migrated."
+            )
+        connection = profiles.resolve(user, profile_id)
+        for key in LEGACY_FIELDS:
+            kwargs.pop(key, None)
+        token = _cache_token(user, profile_id, kwargs.get("unique_id", ""))
+        # Linked seeds are unavailable during fingerprinting.
+        if kwargs.get("seed") == -1:
+            token.value = str(uuid4())
+        try:
+            await get_files(connection)
+            # Echo may have yielded long enough for the owner to revoke access
+            # or change the endpoint. Only generate against the checked snapshot.
+            if profiles.resolve(user, profile_id) != connection:
+                raise RuntimeError(
+                    "Server profile changed during discovery. Please retry."
+                )
+            return await self._sample_impl(connection, **kwargs)
+        except asyncio.CancelledError:
+            self._raise_interrupt()
         except Exception as e:
-            if cancel_request.should_cancel or type(e).__name__ == "InterruptProcessingException":
+            if (
+                cancel_request.should_cancel
+                or type(e).__name__ == "InterruptProcessingException"
+            ):
+                raise
+
+            if isinstance(e, ProfileError) and e.code == "authentication_failed":
                 raise
 
             if hasattr(settings, "blank_on_error") and settings.blank_on_error:
@@ -192,27 +238,21 @@ class DrawThingsSampler:
                 draw = ImageDraw.Draw(img)
 
                 error_text = f"Error: {str(e)}"
-                wrapped_text = "\n".join(textwrap.wrap(error_text, width=max(20, width // 7)))
+                wrapped_text = "\n".join(
+                    textwrap.wrap(error_text, width=max(20, width // 7))
+                )
                 draw.text((10, 10), wrapped_text, fill="red")
 
                 image_np = np.array(img).astype(np.float32) / 255.0
                 tensor_image = torch.from_numpy(image_np).unsqueeze(0)
+                # ComfyUI treats a fallback as success. Retire this key so
+                # the next submission retries without disabling normal caching.
+                token.value = str(uuid4())
                 return (tensor_image, None)
 
             raise
 
-    async def _sample_impl(self, **kwargs):
-        try:
-            await get_files(kwargs["server"], kwargs["port"], kwargs["use_tls"])
-        except asyncio.CancelledError:
-            self._raise_interrupt()
-        except grpc.aio.AioRpcError as e:
-            raise Exception(f"Failed to communicate with Draw Things server: {e.details()}")
-        except Exception:
-            raise Exception(
-                "Couldn't connect to Draw Things gRPC server. Check your server and settings, and try again."
-            )
-
+    async def _sample_impl(self, connection: Connection, **kwargs):
         model_input = kwargs.get("model")
         if type(model_input) is not dict:
             raise Exception("Please select a model")
@@ -225,22 +265,12 @@ class DrawThingsSampler:
         kwargs["model_info"] = model
 
         try:
-            result = await dt_sampler(kwargs)
+            # ComfyUI supplies dynamic keyword arguments. The model widget is
+            # unpacked above before passing the inputs to the gRPC client.
+            result = await dt_sampler(cast(SamplerInputs, kwargs), connection)
             if result is None:
                 raise Exception("Failed to generate image")
             return result
-        except asyncio.CancelledError:
-            self._raise_interrupt()
-        except grpc.aio.AioRpcError as e:
-            details = e.details()
-            if e.code() == grpc.StatusCode.UNAVAILABLE:
-                raise Exception(
-                    "Could not connect to Draw Things gRPC server. Please check the server address and port."
-                )
-            elif e.code() == grpc.StatusCode.INTERNAL:
-                raise Exception(f"Draw Things gRPC server internal error: {details}")
-            else:
-                raise Exception(f"Draw Things gRPC error ({e.code()}): {details}")
         except Exception:
             if cancel_request.should_cancel:
                 self._raise_interrupt()
@@ -439,11 +469,7 @@ class DrawThingsControlNet:
     FUNCTION = "add_to_pipeline"
 
     def add_to_pipeline(self, **kwargs) -> tuple[ControlStack,]:
-        prev_cnet: ControlStackItem | None = kwargs.get("control_net", None)
-
-        cnet_list: ControlStack = list()
-        if prev_cnet is not None:
-            cnet_list.append(prev_cnet)
+        cnet_list: ControlStack = list(kwargs.get("control_net") or [])
 
         image: Tensor | None = None
         if "image" in kwargs:

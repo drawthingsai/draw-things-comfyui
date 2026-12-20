@@ -109,21 +109,17 @@ test("bridge model catalog is fetched once across repeated menu opens", async ({
     expect(requests.combined).toBe(1);
 });
 
-test("TLS changes update only the sampler selection and every model menu is inert while offline", async ({
+test("Profile changes update only the sampler selection and every model menu is inert while offline", async ({
     page,
     comfy,
 }) => {
     const sampler = (await comfy.getNodeRef("DrawThingsSampler"))!;
     await sampler.selectWidgetOption("model", "Alpha (SD)");
     const selected = await sampler.getWidgetValue("model");
-    const validTls = await sampler.getWidgetValue("use_tls");
-    await page.route("**/dt_grpc/files_info", async (route) => {
-        const request = route.request();
-        const body = await new Response(request.postData(), {
-            headers: { "Content-Type": request.headers()["content-type"] },
-        }).formData();
-        await route.fulfill(body.get("use_tls") === String(validTls) ? { json: catalog } : { status: 503 });
-    });
+    const valid = await sampler.getWidgetValue("profile_id");
+    await page.route("**/dt_grpc/files_info", (route) =>
+        route.fulfill(route.request().postDataJSON().profile_id === valid ? { json: catalog } : { status: 503 }),
+    );
     const otherWidgets = await Promise.all(
         [
             ["DrawThingsLoRA", "lora"],
@@ -139,7 +135,7 @@ test("TLS changes update only the sampler selection and every model menu is iner
     const savedModels = () =>
         page.evaluate(() => window.app.graph.nodes.find((n) => n.type === "DrawThingsSampler").lastSelectedModel);
 
-    await sampler.clickWidget("use_tls");
+    await sampler.selectWidgetOption("profile_id", "Offline server");
     // Assert the watcher reacts before opening any model menu.
     await expect.poll(() => sampler.getWidgetValue("model")).toBe("Not connected");
     const saved = await savedModels();
@@ -161,7 +157,7 @@ test("TLS changes update only the sampler selection and every model menu is iner
         await page.evaluate(() => document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
         await expect(menu).toBeHidden();
     }
-    await sampler.clickWidget("use_tls");
+    await sampler.selectWidgetOption("profile_id", "Test server");
     await expect.poll(() => sampler.getWidgetValue("model")).toEqual(selected);
     expect(await sampler.getWidgetOptions("model")).toEqual(["(None selected)", "Alpha (SD)", "Beta (F1)"]);
 });

@@ -46,9 +46,10 @@ export function updateProto<B extends HasPrototype>(base: B, update: Record<stri
                 const r = original.apply(this, args);
                 try {
                     added.apply(this, args);
-                } finally {
-                    return r;
+                } catch {
+                    // An extension hook must not replace the original callback's result.
                 }
+                return r;
             } as any;
         } else if (isPropertyDescriptor(val)) {
             Object.defineProperty(proto, key, val);
