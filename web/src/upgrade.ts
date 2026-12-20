@@ -126,7 +126,8 @@ const announcements = [
             "Config export now includes loras, controlnets, refiner, and upscaler config",
             "Fixed config import/export handling of seed mode and causal inference",
             "Fixed various config construction issues"
-        ]
+        ],
+        post: "Please note: Workflows from a previous version will need to have a server profile selected before the will work!"
     })
 
 ];
