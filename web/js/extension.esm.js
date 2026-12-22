@@ -2816,7 +2816,7 @@ Note: Currently pose or scribble images are not working correctly, but depth or`
       "\u2022 Updated workflow loading so missing values are replaced with defaults"
     ].join("\n")
   },
-  announcement("2.0.0-nightly.2", {
+  announcement("2.0.0", {
     message: "Server profiles now replace address, port and TLS settings. Workflows save only the profile ID.",
     post: "For older workflows, select a server profile before running. Choose \u201CManage servers\u201D in the sampler\u2019s server menu to create one."
   })
