@@ -210,6 +210,12 @@ var modelVersions_default = [
     features: ["cfgZero", "resolutionDependentShift", "zeroNegativePrompt"]
   },
   {
+    version: "ideogram_4.6",
+    name: "Ideogram 4.6",
+    tag: "Ideogram4.6",
+    features: ["cfgZero", "resolutionDependentShift", "zeroNegativePrompt"]
+  },
+  {
     version: "krea_2",
     name: "Krea 2",
     tag: "Krea2",
@@ -2832,7 +2838,7 @@ function announcement(version, opts) {
 }
 
 // web/src/ComfyUI-DrawThings-gRPC.ts
-var nodePackVersion = "2.0.0";
+var nodePackVersion = "2.0.1";
 var extension3 = {
   name: "core",
   getCustomWidgets() {

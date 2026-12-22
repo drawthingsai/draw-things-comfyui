@@ -10,7 +10,7 @@ import type { ComfyExtension, DTSampler } from "./types.js";
 import { checkVersion } from "./upgrade.js";
 import { getApi, getApp, plainWidgetValues, setCallback, updateProto } from "./util.js";
 
-export const nodePackVersion = "2.0.0";
+export const nodePackVersion = "2.0.1";
 
 const extension: ComfyExtension = {
     name: "core",

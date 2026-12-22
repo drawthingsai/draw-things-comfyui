@@ -205,6 +205,12 @@
         "features": ["cfgZero", "resolutionDependentShift", "zeroNegativePrompt"]
     },
     {
+        "version": "ideogram_4.6",
+        "name": "Ideogram 4.6",
+        "tag": "Ideogram4.6",
+        "features": ["cfgZero", "resolutionDependentShift", "zeroNegativePrompt"]
+    },
+    {
         "version": "krea_2",
         "name": "Krea 2",
         "tag": "Krea2",

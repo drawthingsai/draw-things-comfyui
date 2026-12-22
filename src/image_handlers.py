@@ -274,6 +274,7 @@ _PREVIEW_CONVERTERS = {
     "flux2_9b": ((32,), _PREVIEW_FLUX2),
     "flux3_5b": ((32,), _PREVIEW_FLUX2),
     "ideogram_4": ((32,), _PREVIEW_FLUX2),
+    "ideogram_4.6": ((32,), _PREVIEW_FLUX2),
     "qwen_image": ((16,), _PREVIEW_QWEN),
     "wan_v2.1_1.3b": ((16,), _PREVIEW_QWEN),
     "wan_v2.1_14b": ((16,), _PREVIEW_QWEN),
