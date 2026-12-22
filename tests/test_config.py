@@ -83,6 +83,7 @@ class ConfigTests(unittest.TestCase):
         for version in (
             "cosmos2.5_2b",
             "ideogram_4",
+            "ideogram_4.6",
             "krea_2",
             "minimax_h3",
             "qwen_image_2.1",

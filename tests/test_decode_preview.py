@@ -133,7 +133,15 @@ VERSIONS = {
     "v1": ("v1", "v2", "svd_i2v"),
     "sd3": ("sd3", "sd3_large"),
     "flux1": ("flux1", "hidream_i1", "z_image", "seedvr2_3b", "seedvr2_7b"),
-    "flux2": ("ernie_image", "flux2", "flux2_9b", "flux2_4b", "flux3_5b", "ideogram_4"),
+    "flux2": (
+        "ernie_image",
+        "flux2",
+        "flux2_9b",
+        "flux2_4b",
+        "flux3_5b",
+        "ideogram_4",
+        "ideogram_4.6",
+    ),
     "qwen21": ("qwen_image_2.1",),
     "hunyuan": ("hunyuan_video",),
     "wan21": (
@@ -169,8 +177,8 @@ class DecodePreviewTests(unittest.TestCase):
         self.assertEqual(image.mode, "RGBA")
         np.testing.assert_array_equal(np.asarray(image), expected)
 
-    def test_all_36_canonical_versions_against_independent_goldens(self):
-        self.assertEqual(sum(map(len, VERSIONS.values())) + 1, 36)  # plus HiDream O1
+    def test_all_37_canonical_versions_against_independent_goldens(self):
+        self.assertEqual(sum(map(len, VERSIONS.values())) + 1, 37)  # plus HiDream O1
         for family, versions in VERSIONS.items():
             channels, rgb_hex = GOLDENS[family]
             vectors = probe_vectors(channels)
