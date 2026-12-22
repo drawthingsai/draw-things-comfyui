@@ -89,3 +89,28 @@
     .dt-servers form, .dt-servers fieldset { gap: 10px; }
     .dt-servers section { padding-block: 14px; }
 }
+
+.p-toast-message.dt-update {
+    background: var(--comfy-menu-bg, #242424);
+    color: var(--input-text, #eee);
+    border: 1px solid var(--border-color, #7776);
+    border-radius: 12px;
+    box-shadow: 0 6px 20px #0003;
+}
+
+.dt-update .p-toast-message-icon {
+    color: var(--p-blue-400, #60a5fa);
+}
+
+.dt-update .p-toast-summary {
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.dt-update .p-toast-detail {
+    max-height: 35dvh;
+    overflow-y: auto;
+    white-space: pre-line;
+    font: 400 13px/1.5 system-ui, sans-serif;
+    color: color-mix(in srgb, currentColor 85%, transparent);
+}

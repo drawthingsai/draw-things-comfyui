@@ -16,7 +16,8 @@ export async function checkVersion() {
         app.extensionManager.toast.add({
             summary: latestAnnouncement.title,
             detail: latestAnnouncement.detail,
-            severity: "success",
+            severity: "info",
+            styleClass: "dt-update",
             life: 0,
         });
     }
@@ -116,20 +117,10 @@ const announcements = [
             "• Updated workflow loading so missing values are replaced with defaults",
         ].join("\n"),
     },
-    announcement("2.0.0-nightly.1", {
-        changes: [
-            "Replaced address, port, and tls widgets with a single server widget",
-            "New UI to create and manage server profiles. You can reach this through the Draw Things section in the ComfyUI settings, by selecting \"Manage servers\" in the server widget, or from the button in the node toolbar when selecting a sampler node",
-            "Workflows will save a server profile id instead of the server address/port",
-            "Updated frame limits for MiniMax and fixed num_frames import",
-            "Fixed conflicting range for mask_blur, mask_blur_outset, start_frame_guidance and tea_cache_start",
-            "Config export now includes loras, controlnets, refiner, and upscaler config",
-            "Fixed config import/export handling of seed mode and causal inference",
-            "Fixed various config construction issues"
-        ],
-        post: "Please note: Workflows from a previous version will need to have a server profile selected before the will work!"
-    })
-
+    announcement("2.0.0-nightly.2", {
+        message: "Server profiles now replace address, port and TLS settings. Workflows save only the profile ID.",
+        post: 'For older workflows, select a server profile before running. Choose “Manage servers” in the sampler’s server menu to create one.',
+    }),
 ];
 
 type AnnouncementOptions = {
@@ -141,7 +132,7 @@ type AnnouncementOptions = {
 
 function announcement(version: string, opts: AnnouncementOptions) {
     const changeList = opts.changes?.map(c => `• ${c}`).join("\n")
-    const message = [opts.message, changeList, opts.post].filter(Boolean).join("\n")
+    const message = [opts.message, changeList, opts.post].filter(Boolean).join("\n\n")
 
     return {
         version,
